@@ -74,8 +74,8 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --locked --extra dev
-      - name: Install Chromium
-        run: uv run playwright install --with-deps chromium
+      - name: Install browser engines
+        run: uv run playwright install --with-deps chromium firefox
       - name: Run browser evidence flow
         env:
           GITHUB_SHA: ${{ github.sha }}

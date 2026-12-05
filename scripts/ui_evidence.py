@@ -227,7 +227,8 @@ def main() -> None:
             page390.goto(base, wait_until="networkidle")
             screenshots.append(shot(page390, "24-landing-390.png"))
 
-            mobile360 = browser.new_context(
+            mobile360_browser = playwright.firefox.launch()
+            mobile360 = mobile360_browser.new_context(
                 viewport={"width": 360, "height": 800},
                 screen={"width": 360, "height": 800},
                 is_mobile=True,
@@ -239,6 +240,7 @@ def main() -> None:
             screenshots.append(shot(page360, "21-workspace-360.png"))
             mobile390.close()
             mobile360.close()
+            mobile360_browser.close()
 
             page.goto(f"{base}/app/settings/ai", wait_until="networkidle")
             api_key_visible = API_SECRET in page.content()
@@ -291,6 +293,7 @@ def main() -> None:
             "format": "test-foundry.ui-evidence.v1",
             "version": "0.1.0",
             "head": os.environ.get("GITHUB_SHA", "local"),
+            "browser_engines": ["chromium", "firefox-360-only"],
             "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "project_id": project_id,
             "case_id": case_id,

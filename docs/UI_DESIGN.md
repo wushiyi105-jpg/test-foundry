@@ -57,4 +57,4 @@ One column with vertical section jumps. Buttons and form fields remain at least 
 
 ## Four-width evidence
 
-`scripts/ui_evidence.py` captures 1280 desktop, 768 tablet, 390 and 360 mobile. The screenshots are generated in GitHub Actions after the real browser flow; local captures are not claimed as CI evidence. `artifacts/ui-evidence/ui-summary.json` records dimensions, SHA-256, page URLs, project/case/run IDs, the assistant trace and the model redirect probe.
+`scripts/ui_evidence.py` captures 1280 desktop, 768 tablet, 390 and 360 mobile. Chromium provides 1280/768/390; Firefox provides the 360 shot because the observed headless Chromium layout floor was 380px. The screenshots are generated in GitHub Actions after the real browser flow; local captures are not claimed as CI evidence. `artifacts/ui-evidence/ui-summary.json` records dimensions, SHA-256, page URLs, project/case/run IDs, the assistant trace, the model redirect probe and both browser engines.

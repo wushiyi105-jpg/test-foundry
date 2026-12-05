@@ -33,7 +33,7 @@ commit, run/job IDs and artifact digests. At the time this file was written, the
 
 - Pytest: the full defined suite executed on Python 3.10 and 3.12 with JUnit artifacts.
 - Wheel: installed outside the source tree; `test-foundry --help`, module entry point, templates and prompts were checked.
-- Browser: the full import -> behavior -> BYOK -> assistant -> apply -> edit -> red -> green -> history -> export flow ran in Chromium; 1280/768/390/360 screenshots and the evidence zip are uploaded.
+- Browser: the full import -> behavior -> BYOK -> assistant -> apply -> edit -> red -> green -> history -> export flow ran in Chromium; 1280/768/390 screenshots and the 360 mobile screenshot (Firefox, because the observed headless Chromium layout floor was 380px) plus the evidence zip are uploaded.
 - The browser flow's synthetic model recorded 3 planner tools, 4 assistant requests, 5 model requests, a redirect probe with zero forwarded requests, and a masked key.
 - The first red/green pair used the same test version: red `reproduced`, green `passed`.
 
