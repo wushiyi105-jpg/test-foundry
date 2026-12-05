@@ -4,7 +4,7 @@ import uuid
 
 import pytest
 
-from test_foundry.adapters.db import SQLAlchemyStore, VersionConflict
+from test_foundry.adapters.db import RunKeyConflict, SQLAlchemyStore, VersionConflict
 from test_foundry.domain.quality import sha256_text
 from test_foundry.domain.records import (
     AIConfig,
@@ -202,3 +202,120 @@ def test_update_assistant_task(store: SQLAlchemyStore):
     assert loaded is not None
     assert loaded.status == "completed"
     assert loaded.request_count == 3
+
+
+def test_run_key_conflict_detects_a_different_request(store: SQLAlchemyStore):
+    project = seed_project(store)
+    case, version = seed_case(store, project)
+    first = run_row(project, case, version, "bound-key")
+    store.create_run(first)
+    second = ValidationRun(
+        **{**first.__dict__, "id": str(uuid.uuid4()), "mode": "green"}
+    )
+    with pytest.raises(RunKeyConflict, match="run_key"):
+        store.create_run(second)
+
+
+def test_recompute_verification_requires_same_target_set(store: SQLAlchemyStore):
+    project = seed_project(store)
+    case, version = seed_case(store, project)
+    red = run_row(project, case, version, "target-red")
+    green = run_row(project, case, version, "target-green")
+    red = ValidationRun(**{**red.__dict__, "status": "reproduced", "target_nodeids": ("test_x",)})
+    green = ValidationRun(
+        **{**green.__dict__, "status": "passed", "target_nodeids": ("test_y",)}
+    )
+    store.create_run(red)
+    store.create_run(green)
+    store.finish_run(red)
+    store.finish_run(green)
+    assert store.recompute_case_status(case.id) == "draft"
+    same_green = ValidationRun(
+        **{**run_row(project, case, version, "target-green-same").__dict__,
+           "status": "passed", "target_nodeids": ("test_x",)}
+    )
+    store.create_run(same_green)
+    store.finish_run(same_green)
+    assert store.recompute_case_status(case.id) == "verified"
+
+
+def test_recover_interrupted_runs_is_visible(store: SQLAlchemyStore):
+    project = seed_project(store)
+    case, version = seed_case(store, project)
+    run = run_row(project, case, version, "interrupted-key")
+    store.create_run(run)
+    assert store.recover_interrupted_runs() == 1
+    loaded = store.get_run(run.id)
+    assert loaded is not None
+    assert loaded.status == "interrupted"
+
+
+def test_assistant_task_claim_is_atomic(store: SQLAlchemyStore):
+    from test_foundry.domain.records import AssistantTask
+
+    project = seed_project(store)
+    task = AssistantTask(
+        str(uuid.uuid4()),
+        project.id,
+        "b",
+        project.defect_revision_id,
+        "prepared",
+        0,
+        "{}",
+        "[]",
+        "{}",
+        None,
+        now(),
+    )
+    store.create_assistant_task(task)
+    first, claimed_first = store.claim_assistant_task(task.id)
+    second, claimed_second = store.claim_assistant_task(task.id)
+    assert claimed_first is True
+    assert claimed_second is False
+    assert first is not None and first.status == "running"
+    assert second is not None and second.status == "running"
+
+
+def test_apply_assistant_task_is_idempotent(store: SQLAlchemyStore):
+    from test_foundry.domain.records import AssistantTask
+
+    project = seed_project(store)
+    task = AssistantTask(
+        str(uuid.uuid4()),
+        project.id,
+        "b",
+        project.defect_revision_id,
+        "completed",
+        1,
+        "{}",
+        "[]",
+        "{}",
+        None,
+        now(),
+    )
+    store.create_assistant_task(task)
+    case_id = str(uuid.uuid4())
+    case = TestCase(case_id, project.id, "b", "case", 1, "draft", now(), now())
+    version = TestVersion(
+        str(uuid.uuid4()),
+        case_id,
+        1,
+        TEST_CONTENT,
+        "",
+        "pytest",
+        sha256_text(TEST_CONTENT),
+        "digest",
+        "note",
+        now(),
+    )
+    first_case, first_version = store.apply_assistant_task(
+        task.id, case, version, expected_version=None
+    )
+    second_case, second_version = store.apply_assistant_task(
+        task.id, case, version, expected_version=None
+    )
+    assert first_version.id == second_version.id
+    assert first_case.id == second_case.id
+    assert store.get_case(case_id) is not None
+    assert len(store.list_versions(case_id)) == 1
+    assert store.get_assistant_task(task.id).applied_version_id == version.id

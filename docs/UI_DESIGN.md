@@ -42,7 +42,7 @@ One column with vertical section jumps. Buttons and form fields remain at least 
 - Empty: explains the first import or the missing test; never shows fabricated counts.
 - Pending: a run card says it is running and does not show a pass/fail stamp.
 - Error: a readable error banner with the failing stage; raw stack output stays inside a code block.
-- Success: a stamp plus text (`REPRODUCED`, `PASSED`, `UNEXPECTED_PASS`, `STILL_FAILING`, `ERROR`) and the same status in the export.
+- Success: a stamp plus text (`REPRODUCED`, `PASSED`, `UNEXPECTED_PASS`, `STILL_FAILING`, `UNVERIFIED`, `STALE`, `INTERRUPTED`, `ERROR`) and the same status in the export.
 - Conflict: version conflict is surfaced as "reload and reapply", not silently overwritten.
 - Long list: project rows and behavior rows are filters, not endless cards.
 
@@ -52,7 +52,7 @@ One column with vertical section jumps. Buttons and form fields remain at least 
 - Status text is adjacent to color; stamps have a border and label.
 - Forms have explicit `<label>` elements; destructive actions are separated and named.
 - Reduced-motion media query disables the small transitions.
-- The help page states the runner is not a sandbox, where data lives and how to recover from failures.
+- The help page states the runner is not a sandbox, where data lives and how to recover from failures, including `interrupted` runs after a crash.
 - No invented customer logos, usage counts or testimonials; no fake "AI magic" copy. The landing page says what the product does and where it stops.
 
 ## Four-width evidence

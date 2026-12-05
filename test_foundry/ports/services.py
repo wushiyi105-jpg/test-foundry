@@ -20,6 +20,9 @@ class ExecutionResult:
     stderr: str
     junit_xml: str
     timed_out: bool = False
+    stdout_truncated: bool = False
+    stderr_truncated: bool = False
+    junit_truncated: bool = False
 
 
 class PytestRunner(Protocol):
@@ -32,6 +35,7 @@ class PytestRunner(Protocol):
         test_content: str,
         fixture_content: str,
         target_name: str,
+        target_nodes: tuple[str, ...] = (),
     ) -> ExecutionResult: ...
 
 

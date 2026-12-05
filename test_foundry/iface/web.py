@@ -26,6 +26,7 @@ from test_foundry.config import Settings, settings_from_env
 from test_foundry.domain.quality import (
     CASE_VERIFIED,
     ValidationError,
+    sha256_text,
 )
 from test_foundry.domain.records import AIConfig
 from test_foundry.ports.services import ModelClient
@@ -44,10 +45,21 @@ def create_app(
     database = Database(settings.database_url)
     database.create_all()
     store = SQLAlchemyStore(database)
+    store.recover_interrupted_runs()
+    store.recover_interrupted_tasks()
     importer = FileSystemSourceImporter(settings)
     runner = LocalPytestRunner(settings)
     service = FoundryService(store=store, importer=importer, runner=runner, settings=settings)
     vault = KeyVault(settings.data_dir)
+
+    def config_generation() -> str:
+        config = store.get_ai_config()
+        if config is None:
+            return "none"
+        raw = "\x1f".join(
+            [config.base_url, config.model, config.encrypted_key, config.updated_at]
+        )
+        return sha256_text(raw)
 
     def default_model_factory() -> ModelClient:
         config = store.get_ai_config()
@@ -60,7 +72,10 @@ def create_app(
         return OpenAICompatibleClient(base_url=config.base_url, model=config.model, api_key=key)
 
     assistant = AssistantService(
-        store=store, settings=settings, model_factory=model_factory or default_model_factory
+        store=store,
+        settings=settings,
+        model_factory=model_factory or default_model_factory,
+        config_generation=config_generation,
     )
 
     app = FastAPI(title="Test Foundry", version=__version__, docs_url=None, redoc_url=None)
@@ -352,6 +367,9 @@ def create_app(
         version_id: str = Form(...),
         revision_id: str = Form(...),
         mode: str = Form(...),
+        expected_test_sha256: str = Form(""),
+        expected_revision_digest: str = Form(""),
+        expected_case_version: int | None = Form(None),
     ) -> Response:
         try:
             run, _created = service.start_run(
@@ -361,6 +379,9 @@ def create_app(
                 revision_id=revision_id,
                 mode=mode,
                 run_key=run_key,
+                expected_test_sha256=expected_test_sha256 or None,
+                expected_revision_digest=expected_revision_digest or None,
+                expected_case_version=expected_case_version,
             )
         except ValidationError as exc:
             return redirect(f"/app/projects/{project_id}", case=case_id, error=str(exc))
@@ -513,6 +534,13 @@ def create_app(
             return redirect("/app/assistant", task=task_id, error=str(exc))
         return redirect("/app/assistant", task=task_id, notice="模型候选已生成，等待你确认应用。")
 
+    @app.post("/app/assistant/{task_id}/cancel")
+    def cancel_assistant(task_id: str) -> Response:
+        cancelled = assistant.cancel_task(task_id)
+        if cancelled:
+            return redirect("/app/assistant", task=task_id, notice="任务已取消；后续不会再发送模型请求。")
+        return redirect("/app/assistant", task=task_id, error="任务当前不可取消。")
+
     @app.post("/app/assistant/{task_id}/apply")
     def apply_assistant(task_id: str) -> Response:
         try:
@@ -657,6 +685,7 @@ def create_app(
             "revision_id": task.revision_id,
             "status": task.status,
             "request_count": task.request_count,
+            "config_generation": task.config_generation,
             "applied_version_id": task.applied_version_id,
             "context": json.loads(task.context_json),
             "trace": json.loads(task.trace_json),
@@ -824,6 +853,10 @@ def _status_tone(value: object) -> str:
         "error": "fail",
         "still_failing": "fail",
         "unexpected_pass": "fail",
+        "unverified": "warn",
+        "stale": "warn",
+        "interrupted": "fail",
+        "cancelled": "draft",
         "prepared": "warn",
         "queued": "warn",
         "running": "warn",
@@ -844,6 +877,10 @@ def _status_label(value: object) -> str:
         "error": "执行出错",
         "still_failing": "修复后仍失败",
         "unexpected_pass": "意外通过",
+        "unverified": "未验证",
+        "stale": "版本已更新",
+        "interrupted": "已中断",
+        "cancelled": "已取消",
         "prepared": "待确认范围",
         "queued": "排队",
         "running": "执行中",

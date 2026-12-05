@@ -1,15 +1,22 @@
 from __future__ import annotations
 
+import contextlib
 import os
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
 from test_foundry.config import Settings
+from test_foundry.domain.quality import test_functions
 from test_foundry.domain.records import SourceFile
 from test_foundry.ports.services import ExecutionResult
+
+READ_CHUNK = 8192
+KILL_GRACE_SECONDS = 8
 
 
 class LocalPytestRunner:
@@ -17,7 +24,7 @@ class LocalPytestRunner:
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
-        self.command = "python -m pytest tests -q --maxfail=5"
+        self.command = "python -m pytest tests -q -s --maxfail=5"
 
     def run(
         self,
@@ -26,6 +33,7 @@ class LocalPytestRunner:
         test_content: str,
         fixture_content: str,
         target_name: str,
+        target_nodes: tuple[str, ...] = (),
     ) -> ExecutionResult:
         started = time.monotonic()
         with tempfile.TemporaryDirectory(prefix="test-foundry-run-") as raw_dir:
@@ -55,60 +63,149 @@ class LocalPytestRunner:
             }
             if "SYSTEMROOT" in os.environ:
                 env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
+            nodes = tuple(item for item in target_nodes if item.strip())
+            if not nodes:
+                nodes = test_functions(test_content)
+            selectors = [f"tests/test_regression.py::{name}" for name in nodes] or ["tests"]
             command = [
                 sys.executable,
                 "-m",
                 "pytest",
-                "tests",
+                *selectors,
                 "-q",
+                "-s",
                 "--maxfail=5",
                 "-p",
                 "no:cacheprovider",
                 f"--junitxml={junit_path}",
             ]
+            process = subprocess.Popen(
+                command,
+                cwd=root,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=os.name != "nt",
+                creationflags=(
+                    subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+                ),
+            )
+            stdout_capture = _Capture(self.settings.max_output_bytes)
+            stderr_capture = _Capture(self.settings.max_output_bytes)
+            readers = [
+                threading.Thread(
+                    target=_drain, args=(process.stdout, stdout_capture), daemon=True
+                ),
+                threading.Thread(
+                    target=_drain, args=(process.stderr, stderr_capture), daemon=True
+                ),
+            ]
+            for thread in readers:
+                thread.start()
+            timed_out = False
             try:
-                completed = subprocess.run(
-                    command,
-                    cwd=root,
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    timeout=self.settings.run_timeout_seconds,
-                    check=False,
-                )
-                timed_out = False
-                exit_code = completed.returncode
-                stdout = completed.stdout
-                stderr = completed.stderr
-            except subprocess.TimeoutExpired as exc:
+                process.wait(timeout=self.settings.run_timeout_seconds)
+            except subprocess.TimeoutExpired:
                 timed_out = True
-                exit_code = 124
-                stdout = _decode(exc.stdout)
-                stderr = _decode(exc.stderr) + f"\n执行超过 {self.settings.run_timeout_seconds}s，已终止。"
-            junit_xml = ""
-            if junit_path.exists():
-                junit_xml = junit_path.read_text(encoding="utf-8", errors="replace")
+                _kill_tree(process)
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=5)
+            for thread in readers:
+                thread.join(timeout=KILL_GRACE_SECONDS)
+            _close_pipes(process)
+            if process.returncode is None:
+                _kill_tree(process)
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=3)
+            exit_code = 124 if timed_out else int(process.returncode or 0)
+            junit_xml, junit_truncated = _read_limited(
+                junit_path, self.settings.max_output_bytes
+            )
             duration_ms = int((time.monotonic() - started) * 1000)
+            stderr = stderr_capture.text()
+            if timed_out:
+                stderr = (
+                    stderr
+                    + f"\n执行超过 {self.settings.run_timeout_seconds}s，已终止进程树。"
+                )[: self.settings.max_output_bytes]
             return ExecutionResult(
                 exit_code=exit_code,
                 duration_ms=duration_ms,
-                stdout=_limit(stdout, self.settings.max_output_bytes),
-                stderr=_limit(stderr, self.settings.max_output_bytes),
-                junit_xml=_limit(junit_xml, self.settings.max_output_bytes),
+                stdout=stdout_capture.text(),
+                stderr=stderr,
+                junit_xml=junit_xml,
                 timed_out=timed_out,
+                stdout_truncated=stdout_capture.truncated,
+                stderr_truncated=stderr_capture.truncated,
+                junit_truncated=junit_truncated,
             )
 
 
-def _decode(value: bytes | str | None) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
-    return value
+class _Capture:
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        self.data = bytearray()
+        self.truncated = False
 
+    def add(self, chunk: bytes) -> None:
+        remaining = self.limit - len(self.data)
+        if remaining > 0:
+            self.data.extend(chunk[:remaining])
+        if len(chunk) > remaining:
+            self.truncated = True
 
-def _limit(value: str, maximum: int) -> str:
-    encoded = value.encode("utf-8", errors="replace")
-    if len(encoded) <= maximum:
+    def text(self) -> str:
+        value = bytes(self.data).decode("utf-8", errors="replace")
+        if self.truncated:
+            value += "\n[输出已截断]"
         return value
-    return encoded[:maximum].decode("utf-8", errors="ignore") + "\n[输出已截断]"
+
+
+def _drain(stream: object, capture: _Capture) -> None:
+    if stream is None:
+        return
+    try:
+        while True:
+            chunk = stream.read(READ_CHUNK)  # type: ignore[attr-defined]
+            if not chunk:
+                break
+            capture.add(chunk)
+    except (OSError, ValueError):
+        return
+
+
+def _read_limited(path: Path, limit: int) -> tuple[str, bool]:
+    if not path.exists():
+        return "", False
+    with path.open("rb") as handle:
+        raw = handle.read(limit + 1)
+    truncated = len(raw) > limit
+    if truncated:
+        raw = raw[:limit]
+        return raw.decode("utf-8", errors="replace") + "\n[输出已截断]", True
+    return raw.decode("utf-8", errors="replace"), False
+
+
+def _kill_tree(process: subprocess.Popen[bytes]) -> None:
+    if process.poll() is not None:
+        return
+    try:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                capture_output=True,
+                check=False,
+                timeout=KILL_GRACE_SECONDS,
+            )
+        else:
+            os.killpg(os.getpgid(process.pid), signal.SIGKILL)  # type: ignore[attr-defined]
+    except (ProcessLookupError, PermissionError, OSError, subprocess.TimeoutExpired):
+        with contextlib.suppress(OSError):
+            process.kill()
+
+
+def _close_pipes(process: subprocess.Popen[bytes]) -> None:
+    for stream in (process.stdout, process.stderr):
+        if stream is not None:
+            with contextlib.suppress(OSError):
+                stream.close()

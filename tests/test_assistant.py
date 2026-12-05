@@ -17,11 +17,12 @@ from tests.conftest import (
 )
 
 
-def make_assistant(service, model: ModelClient) -> AssistantService:
+def make_assistant(service, model: ModelClient, generation=None) -> AssistantService:
     return AssistantService(
         store=service.store,
         settings=service.settings,
         model_factory=lambda: model,
+        config_generation=generation,
     )
 
 
@@ -265,3 +266,84 @@ def test_read_source_span_rejects_out_of_scope_path(service):
     )
     with pytest.raises(ValidationError, match="未授权文件"):
         assistant.execute_task(task.id)
+
+
+def test_config_generation_is_checked_before_every_request(service):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    generation = ["g1"]
+
+    class SwitchingModel:
+        def __init__(self):
+            self.calls = 0
+
+        def complete_json(self, *, messages, schema_name):
+            self.calls += 1
+            generation[0] = "g2"
+            return plan_tool("read_behavior")
+
+    model = SwitchingModel()
+    assistant = make_assistant(service, model, generation=lambda: generation[0])
+    task = assistant.prepare_task(
+        project_id=project.id,
+        behavior_id=behavior.id,
+        revision_id=project.defect_revision_id,
+    )
+    with pytest.raises(ValidationError, match="配置已更改"):
+        assistant.execute_task(task.id)
+    saved = service.store.get_assistant_task(task.id)
+    assert saved.status == "cancelled"
+    assert saved.request_count == 1
+    assert model.calls == 1
+
+
+def test_cancel_wins_over_a_late_model_completion(service):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    holder: dict[str, object] = {}
+
+    class CancellingModel:
+        def __init__(self):
+            self.calls = 0
+
+        def complete_json(self, *, messages, schema_name):
+            self.calls += 1
+            if schema_name == "test_proposal":
+                holder["assistant"].cancel_task(holder["task"].id)  # type: ignore[union-attr]
+            if schema_name == "plan_step":
+                return {"action": "finish", "reason": "done"}
+            return json.loads(json.dumps(PROPOSAL))
+
+    assistant = make_assistant(service, CancellingModel())
+    task = assistant.prepare_task(
+        project_id=project.id,
+        behavior_id=behavior.id,
+        revision_id=project.defect_revision_id,
+    )
+    holder.update(assistant=assistant, task=task)
+    with pytest.raises(ValidationError, match="取消"):
+        assistant.execute_task(task.id)
+    saved = service.store.get_assistant_task(task.id)
+    assert saved.status == "cancelled"
+    assert saved.proposal_json == "{}"
+
+
+def test_failed_model_attempt_is_counted(service):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+
+    class FailingModel:
+        def complete_json(self, *, messages, schema_name):
+            raise RuntimeError("network down")
+
+    assistant = make_assistant(service, FailingModel())
+    task = assistant.prepare_task(
+        project_id=project.id,
+        behavior_id=behavior.id,
+        revision_id=project.defect_revision_id,
+    )
+    with pytest.raises(RuntimeError, match="network down"):
+        assistant.execute_task(task.id)
+    saved = service.store.get_assistant_task(task.id)
+    assert saved.status == "error"
+    assert saved.request_count == 1

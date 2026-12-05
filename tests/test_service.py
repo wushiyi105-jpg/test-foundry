@@ -22,7 +22,7 @@ class FakeRunner:
     def __init__(self) -> None:
         self.calls = 0
 
-    def run(self, *, files, test_content, fixture_content, target_name) -> ExecutionResult:
+    def run(self, *, files, test_content, fixture_content, target_name, target_nodes=()) -> ExecutionResult:
         self.calls += 1
         source = "\n".join(item.content for item in files)
         if "MEMBER_FREE_SHIPPING_MINOR" in source:
@@ -245,3 +245,154 @@ def test_compare_versions_reports_diff(service: FoundryService):
     )
     comparison = service.compare_versions(case.id, 1, 2)
     assert any(line.startswith("+") and "v2" in line for line in comparison["diff"])
+
+
+def test_stale_version_cannot_start_a_run(service: FoundryService):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    case = add_case(service, project, behavior.id)
+    v1 = service.store.list_versions(case.id)[0]
+    service.save_version(
+        case_id=case.id,
+        expected_version=1,
+        content=TEST_CONTENT + "# v2\n",
+        fixture_content=FIXTURE_CONTENT,
+        repro_steps="pytest",
+        note="v2",
+    )
+    with pytest.raises(ValidationError, match="已更新"):
+        service.start_run(
+            project_id=project.id,
+            case_id=case.id,
+            version_id=v1.id,
+            revision_id=project.defect_revision_id,
+            mode="red",
+            run_key="stale-version",
+        )
+
+
+def test_run_key_cannot_be_reused_for_a_different_request(service: FoundryService):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    case = add_case(service, project, behavior.id)
+    service.runner = FakeRunner()
+    version = service.store.list_versions(case.id)[0]
+    service.start_run(
+        project_id=project.id,
+        case_id=case.id,
+        version_id=version.id,
+        revision_id=project.defect_revision_id,
+        mode="red",
+        run_key="shared-key",
+    )
+    with pytest.raises(ValidationError, match="run_key"):
+        service.start_run(
+            project_id=project.id,
+            case_id=case.id,
+            version_id=version.id,
+            revision_id=project.fixed_revision_id,
+            mode="green",
+            run_key="shared-key",
+        )
+
+
+def test_non_target_failure_does_not_verify_case(service: FoundryService):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    case = add_case(service, project, behavior.id)
+
+    class NoisyRunner(FakeRunner):
+        def run(self, *, files, test_content, fixture_content, target_name, target_nodes=()):
+            xml = (
+                '<testsuite tests="2" failures="2" errors="0" skipped="0">'
+                '<testcase classname="tests.test_regression" name="test_member_shipping_boundary">'
+                '<failure message="assert 300 == 0">assert 300 == 0</failure></testcase>'
+                '<testcase classname="tests.test_regression" name="test_other">'
+                '<failure message="assert 1 == 2">assert 1 == 2</failure></testcase>'
+                "</testsuite>"
+            )
+            return ExecutionResult(1, 10, "2 failed", "", xml)
+
+    service.runner = NoisyRunner()
+    version = service.store.list_versions(case.id)[0]
+    run, _ = service.start_run(
+        project_id=project.id,
+        case_id=case.id,
+        version_id=version.id,
+        revision_id=project.defect_revision_id,
+        mode="red",
+        run_key="noisy-red",
+    )
+    assert run.status == "unverified"
+    assert service.store.get_case(case.id).status == CASE_DRAFT
+
+
+def test_timeout_is_error_even_if_junit_is_truncated(service: FoundryService):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    case = add_case(service, project, behavior.id)
+    version = service.store.list_versions(case.id)[0]
+
+    class TimeoutRunner(FakeRunner):
+        def run(self, *, files, test_content, fixture_content, target_name, target_nodes=()):
+            return ExecutionResult(
+                124,
+                1000,
+                "[输出已截断]",
+                "执行超过 1s，已终止进程树。\n[输出已截断]",
+                "",
+                timed_out=True,
+                stdout_truncated=True,
+                junit_truncated=True,
+            )
+
+    service.runner = TimeoutRunner()
+    run, _ = service.start_run(
+        project_id=project.id,
+        case_id=case.id,
+        version_id=version.id,
+        revision_id=project.defect_revision_id,
+        mode="red",
+        run_key="timeout-red",
+    )
+    assert run.status == "error"
+    assert "终止进程树" in run.summary
+    assert service.store.get_case(case.id).status == CASE_DRAFT
+
+
+def test_version_change_during_run_marks_result_stale(service: FoundryService):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    case = add_case(service, project, behavior.id)
+    version = service.store.list_versions(case.id)[0]
+
+    class MutatingRunner(FakeRunner):
+        def run(self, *, files, test_content, fixture_content, target_name, target_nodes=()):
+            service.save_version(
+                case_id=case.id,
+                expected_version=1,
+                content=TEST_CONTENT + "# concurrent v2\n",
+                fixture_content=FIXTURE_CONTENT,
+                repro_steps="pytest",
+                note="concurrent",
+            )
+            return super().run(
+                files=files,
+                test_content=test_content,
+                fixture_content=fixture_content,
+                target_name=target_name,
+                target_nodes=target_nodes,
+            )
+
+    service.runner = MutatingRunner()
+    run, _ = service.start_run(
+        project_id=project.id,
+        case_id=case.id,
+        version_id=version.id,
+        revision_id=project.defect_revision_id,
+        mode="red",
+        run_key="mutating",
+    )
+    assert run.status == "stale"
+    assert service.store.get_case(case.id).current_version == 2
+    assert service.store.get_case(case.id).status == CASE_DRAFT

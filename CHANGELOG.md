@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.2 — 2026-12-05
+
+- TF-R1: bind red/green conclusions to a named target test function; missing, skipped, duplicate, non-target, empty and unparseable JUnit results are `unverified`, not pass. Verification requires the same current version and same target set.
+- TF-R2: confirmation now binds project, current test version, test digest, revision digest, mode and targets; stale pages and non-current versions are rejected. Reused `run_key` with different parameters is a conflict; a version changed mid-run becomes `stale`; status recomputation uses a conditional current-version update.
+- TF-R3: stdout/stderr are drained and bounded while the process runs; JUnit has a hard read cap; timeouts terminate the process tree; startup recovers `queued`/`running` runs as `interrupted`. The runner is still not a security sandbox.
+- TF-R4: atomic assistant-task claim; configuration generation captured at preparation and checked before every request; request count increments before sending and includes failures; cancel/delete-config paths stop further calls; apply writes case, version and task result in one idempotent transaction.
+- New migration `9a1f4c2d7b30` adds run targets and assistant configuration generation; adversarial tests cover stale pages, key conflicts, target mismatch, truncation, recovery, concurrent claim/apply and failure counting.
+- Version and evidence labels move to `0.1.2`; the `v0.1.0` and `v0.1.1` tags and Releases stay at their original commits.
+
 ## 0.1.1 — 2026-12-05
 
 - Documentation/evidence correction only; product behavior and API are unchanged from 0.1.0.

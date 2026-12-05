@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import os
+import time
+from dataclasses import replace
 from pathlib import Path
 
 from test_foundry.adapters.pytest_runner import LocalPytestRunner
@@ -39,20 +42,22 @@ def test_real_red_green_same_test(tmp_path: Path):
         test_content=TEST_CONTENT,
         fixture_content=FIXTURE_CONTENT,
         target_name="test_member_shipping_boundary",
+        target_nodes=("test_member_shipping_boundary",),
     )
     assert red.exit_code != 0
     assert "assert 300 == 0" in (red.stdout + red.stderr + red.junit_xml)
     red_parsed = parse_junit(red.junit_xml)
-    assert classify_run("red", red.exit_code, red_parsed) == RUN_REPRODUCED
+    assert classify_run("red", red.exit_code, red_parsed, ("test_member_shipping_boundary",)) == RUN_REPRODUCED
 
     green = runner.run(
         files=demo_files("fixed"),
         test_content=TEST_CONTENT,
         fixture_content=FIXTURE_CONTENT,
         target_name="test_member_shipping_boundary",
+        target_nodes=("test_member_shipping_boundary",),
     )
     assert green.exit_code == 0
-    assert classify_run("green", green.exit_code, parse_junit(green.junit_xml)) == RUN_PASSED
+    assert classify_run("green", green.exit_code, parse_junit(green.junit_xml), ("test_member_shipping_boundary",)) == RUN_PASSED
 
 
 def test_runner_import_error_is_error_not_reproduced(tmp_path: Path):
@@ -63,9 +68,10 @@ def test_runner_import_error_is_error_not_reproduced(tmp_path: Path):
         test_content="import broken\n\ndef test_ok():\n    assert True\n",
         fixture_content="",
         target_name="test_ok",
+        target_nodes=("test_ok",),
     )
     assert result.exit_code != 0
-    assert classify_run("red", result.exit_code, parse_junit(result.junit_xml)) == RUN_ERROR
+    assert classify_run("red", result.exit_code, parse_junit(result.junit_xml), ("test_ok",)) == RUN_ERROR
 
 
 def test_runner_timeout_is_reported(tmp_path: Path):
@@ -75,7 +81,73 @@ def test_runner_timeout_is_reported(tmp_path: Path):
         test_content="import time\n\ndef test_slow():\n    time.sleep(5)\n",
         fixture_content="",
         target_name="test_slow",
+        target_nodes=("test_slow",),
     )
     assert result.timed_out is True
     assert result.exit_code == 124
     assert "超过" in result.stderr
+
+
+def test_runner_output_is_bounded_while_running(tmp_path: Path):
+    settings = replace(make_settings(tmp_path, timeout=10), max_output_bytes=600)
+    result = LocalPytestRunner(settings).run(
+        files=(),
+        test_content=(
+            "import os\n"
+            "def test_noisy():\n"
+            "    os.write(1, b'x' * 200000)\n"
+            "    assert True\n"
+        ),
+        fixture_content="",
+        target_name="test_noisy",
+        target_nodes=("test_noisy",),
+    )
+    assert result.exit_code == 0
+    assert result.stdout_truncated is True
+    assert len(result.stdout.encode("utf-8")) < 800
+
+
+def test_runner_truncated_junit_is_flagged(tmp_path: Path):
+    settings = replace(make_settings(tmp_path, timeout=20), max_output_bytes=500)
+    body = "\n".join(f"def test_{index}():\n    assert True" for index in range(80))
+    result = LocalPytestRunner(settings).run(
+        files=(),
+        test_content=body + "\n",
+        fixture_content="",
+        target_name="test_0",
+        target_nodes=tuple(f"test_{index}" for index in range(80)),
+    )
+    assert result.junit_truncated is True
+
+
+def test_timeout_kills_descendant_process(tmp_path: Path):
+    if os.name == "nt":
+        return
+    marker = tmp_path / "child-alive.txt"
+    child = (
+        "import pathlib, sys, time\n"
+        "path = pathlib.Path(sys.argv[1])\n"
+        "for i in range(100):\n"
+        "    path.write_text(str(i))\n"
+        "    time.sleep(0.05)\n"
+    )
+    test = (
+        "import subprocess, sys, time\n"
+        "def test_slow():\n"
+        f"    subprocess.Popen([sys.executable, '-c', {child!r}, {str(marker)!r}])\n"
+        "    time.sleep(10)\n"
+    )
+    settings = make_settings(tmp_path, timeout=1)
+    result = LocalPytestRunner(settings).run(
+        files=(),
+        test_content=test,
+        fixture_content="",
+        target_name="test_slow",
+        target_nodes=("test_slow",),
+    )
+    assert result.timed_out is True
+    time.sleep(0.3)
+    first = marker.read_text() if marker.exists() else ""
+    time.sleep(1.0)
+    second = marker.read_text() if marker.exists() else ""
+    assert second == first

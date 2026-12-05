@@ -24,6 +24,7 @@
         <div class="run-contract" style="background:#f2ede1;color:var(--ink);border-color:var(--line);">
           <div><b>project</b> {{ project.name }}</div>
           <div><b>test</b> {{ case.name }} / v{{ version.version }} / {{ version.test_sha256 }}</div>
+          <div><b>target</b> {{ run.target_nodeids|join(', ') or '未声明' }}</div>
           <div><b>snapshot</b> {{ revision.label }} / {{ revision.digest }}</div>
           <div><b>command</b> {{ run.command }}</div>
           <div><b>limits</b> 30s · 200 KB output · fixed args</div>
@@ -55,7 +56,7 @@
       <div class="panel-head"><h2 style="font-size:1.05rem;">实际 pytest 输出</h2><span class="mono-small">stdout</span></div>
       <pre class="console">{{ run.stdout or '（无 stdout）' }}</pre>
       {% if run.stderr %}
-      <div class="panel-head" style="border-top:1px solid var(--line);"><h2 style="font-size:1.05rem;">stderr</h2><span class="mono-small">truncated at 200 KB</span></div>
+      <div class="panel-head" style="border-top:1px solid var(--line);"><h2 style="font-size:1.05rem;">stderr</h2><span class="mono-small">streamed cap 200 KB</span></div>
       <pre class="console"><span class="err">{{ run.stderr }}</span></pre>
       {% endif %}
     </div>

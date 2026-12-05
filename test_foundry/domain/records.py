@@ -98,6 +98,7 @@ class ValidationRun:
     created_at: str
     finished_at: str | None
     cases: tuple[RunCase, ...] = field(default_factory=tuple)
+    target_nodeids: tuple[str, ...] = field(default_factory=tuple)
 
 
 @dataclass(frozen=True)
@@ -113,6 +114,7 @@ class AssistantTask:
     proposal_json: str
     applied_version_id: str | None
     created_at: str
+    config_generation: str = "none"
 
 
 @dataclass(frozen=True)

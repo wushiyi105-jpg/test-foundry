@@ -73,7 +73,7 @@ The Fernet key is generated under the runtime directory on first use. Do not com
 
 ## Supported inputs and exports
 
-Inputs are text source trees; binary files are skipped, maximum 100 files per snapshot and 200 KB per file. Pytest is the only test framework in 0.1.1.
+Inputs are text source trees; binary files are skipped, maximum 100 files per snapshot and 200 KB per file. Pytest is the only test framework in 0.1.2. A run selects only the confirmed test function (`tests/test_regression.py::<target>`); output is bounded while it streams rather than clipped after completion.
 
 Exports:
 
@@ -87,10 +87,13 @@ Exports:
 
 - A failed migration: inspect `alembic current`, then `alembic upgrade head`; do not delete the database without a backup.
 - A failed run: open the run detail, read `error`/`stderr`; the test version and source snapshot remain.
+- An interrupted run or assistant task left by a crash: application/CLI startup marks it `interrupted` with a note that no conclusion was formed; re-run it. It is never converted to `passed`.
 - A version conflict: reload the workspace, copy your edit, save against the new version.
+- A page opened before a newer test version was saved: the run is rejected; reload and confirm the current version.
 - A model failure: the task is persisted as `error`; the manual editor still works.
+- A changed or removed model config after confirmation: the task becomes `cancelled` before the next request; re-prepare the scope to use the new config.
 - A removed model config does not remove tests or runs.
 
 ## Verification boundary
 
-The runner is a subprocess with timeout and output caps, **not a security sandbox** and not network-isolated. Use a container or VM for untrusted source. Do not use real production credentials in a test. The project's own tests and the browser flow are designed to run in GitHub Actions; until the CI run is green, no test-pass claim is made.
+The runner is a subprocess with a 30-second timeout, streamed 200 KB per-stream caps, process-tree termination and JUnit parsing, **not a security sandbox** and not network-isolated. Use a container or VM for untrusted source. Do not use real production credentials in a test. The project's own tests and the browser flow are designed to run in GitHub Actions; until the CI run is green, no test-pass claim is made.

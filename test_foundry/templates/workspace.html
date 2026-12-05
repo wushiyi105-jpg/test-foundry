@@ -171,7 +171,7 @@
           <div><b>test</b> v{{ selected_version.version }} · {{ selected_version.test_sha256[:12] }}</div>
           <div><b>defect</b> {{ defect.digest[:12] }}</div>
           <div><b>fixed</b> {{ fixed.digest[:12] }}</div>
-          <div><b>command</b> python -m pytest tests -q --maxfail=5</div>
+          <div><b>command</b> python -m pytest tests -q -s --maxfail=5</div>
           <div><b>limits</b> 30s · 200 KB output · local subprocess</div>
         </div>
 
@@ -184,6 +184,9 @@
               <input type="hidden" name="case_id" value="{{ selected_case.id }}">
               <input type="hidden" name="version_id" value="{{ selected_version.id }}">
               <input type="hidden" name="revision_id" value="{{ defect.id }}">
+              <input type="hidden" name="expected_case_version" value="{{ selected_case.current_version }}">
+              <input type="hidden" name="expected_test_sha256" value="{{ selected_version.test_sha256 }}">
+              <input type="hidden" name="expected_revision_digest" value="{{ defect.digest }}">
               <input type="hidden" name="mode" value="red">
               <button type="submit" class="signal" data-pending="运行红测…">确认对象并运行红测</button>
             </form>
@@ -199,6 +202,9 @@
               <input type="hidden" name="case_id" value="{{ selected_case.id }}">
               <input type="hidden" name="version_id" value="{{ selected_version.id }}">
               <input type="hidden" name="revision_id" value="{{ fixed.id }}">
+              <input type="hidden" name="expected_case_version" value="{{ selected_case.current_version }}">
+              <input type="hidden" name="expected_test_sha256" value="{{ selected_version.test_sha256 }}">
+              <input type="hidden" name="expected_revision_digest" value="{{ fixed.digest }}">
               <input type="hidden" name="mode" value="green">
               <button type="submit" class="secondary" data-pending="运行绿测…">确认对象并运行绿测</button>
             </form>

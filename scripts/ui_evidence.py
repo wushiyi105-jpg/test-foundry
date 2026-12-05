@@ -274,6 +274,8 @@ def main() -> None:
         assert runs["red"]["status"] == "reproduced", runs
         assert runs["green"]["status"] == "passed", runs
         assert runs["red"]["version_id"] == runs["green"]["version_id"]
+        assert runs["red"]["target_nodeids"] == ["test_member_shipping_boundary"]
+        assert runs["green"]["target_nodeids"] == runs["red"]["target_nodeids"]
         trace = assistant_export["trace"]
         assert [item.get("tool") for item in trace if item.get("type") == "tool"] == [
             "read_behavior",
@@ -291,7 +293,7 @@ def main() -> None:
 
         summary = {
             "format": "test-foundry.ui-evidence.v1",
-            "version": "0.1.1",
+            "version": "0.1.2",
             "head": os.environ.get("GITHUB_SHA", "local"),
             "browser_engines": ["chromium", "firefox-360-only"],
             "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -335,7 +337,7 @@ def main() -> None:
         )
         record = f"""# Test Foundry UI evidence
 
-- version: 0.1.1
+- version: 0.1.2
 - head: {summary["head"]}
 - project: {project_id}
 - case: {case_id}

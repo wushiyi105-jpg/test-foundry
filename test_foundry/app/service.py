@@ -11,14 +11,13 @@ from typing import Any
 from test_foundry.config import Settings
 from test_foundry.domain.quality import (
     CASE_DRAFT,
-    CASE_VERIFIED,
     RUN_ERROR,
-    RUN_PASSED,
     RUN_QUEUED,
-    RUN_REPRODUCED,
+    RUN_UNVERIFIED,
     ValidationError,
     classify_run,
     parse_junit,
+    select_target_tests,
     sha256_text,
     summarize_run,
     validate_fixture,
@@ -220,6 +219,9 @@ class FoundryService:
         revision_id: str,
         mode: str,
         run_key: str,
+        expected_test_sha256: str | None = None,
+        expected_revision_digest: str | None = None,
+        expected_case_version: int | None = None,
     ) -> tuple[ValidationRun, bool]:
         if mode not in {"red", "green"}:
             raise ValidationError("验证模式必须是 red 或 green")
@@ -233,6 +235,14 @@ class FoundryService:
             raise ValidationError("测试版本与项目不匹配")
         if revision.project_id != project.id:
             raise ValidationError("源码快照与项目不匹配")
+        if not self.store.is_current_version(case.id, version.id):
+            raise ValidationError("测试版本已更新；旧页面不能继续执行，请刷新并重新确认")
+        if expected_case_version is not None and case.current_version != expected_case_version:
+            raise ValidationError("测试版本已更新；请刷新并重新确认执行对象")
+        if expected_test_sha256 is not None and version.test_sha256 != expected_test_sha256:
+            raise ValidationError("测试内容已变化；请重新确认执行对象")
+        if expected_revision_digest is not None and revision.digest != expected_revision_digest:
+            raise ValidationError("源码快照已变化；请重新确认执行对象")
         expected_revision = (
             project.defect_revision_id if mode == "red" else project.fixed_revision_id
         )
@@ -241,6 +251,7 @@ class FoundryService:
             raise ValidationError(f"{label}验证必须使用对应的{label}快照")
         if not run_key.strip():
             raise ValidationError("缺少幂等运行键")
+        targets = select_target_tests(version.content, case.name)
         run = ValidationRun(
             id=str(uuid.uuid4()),
             project_id=project.id,
@@ -259,8 +270,14 @@ class FoundryService:
             run_key=run_key.strip()[:80],
             created_at=utc_now(),
             finished_at=None,
+            target_nodeids=targets,
         )
-        created_run, created = self.store.create_run(run)
+        created_run, created = self.store.create_run(
+            run,
+            expected_case_version=case.current_version,
+            expected_test_sha256=version.test_sha256,
+            expected_revision_digest=revision.digest,
+        )
         if not created:
             return created_run, False
         try:
@@ -269,13 +286,21 @@ class FoundryService:
                 test_content=version.content,
                 fixture_content=version.fixture_content,
                 target_name=case.name,
+                target_nodes=targets,
             )
             parsed = parse_junit(result.junit_xml)
-            status = classify_run(mode, result.exit_code, parsed)
+            status = classify_run(mode, result.exit_code, parsed, targets)
             summary = summarize_run(status, parsed)
             if result.timed_out:
                 status = RUN_ERROR
-                summary = f"执行超过 {self.settings.run_timeout_seconds}s，已终止；未生成可信结论。"
+                summary = f"执行超过 {self.settings.run_timeout_seconds}s，已终止进程树；未生成可信结论。"
+                if result.junit_truncated:
+                    summary += " JUnit 同时超过输出上限。"
+            elif result.junit_truncated:
+                status = RUN_UNVERIFIED
+                summary = "JUnit 超过输出上限，已截断；无法证明目标断言，未验证。"
+            elif result.stdout_truncated or result.stderr_truncated:
+                summary += " 运行输出超过上限，已在采集阶段截断。"
             finished = replace(
                 run,
                 status=status,
@@ -299,23 +324,8 @@ class FoundryService:
                 finished_at=utc_now(),
             )
         saved = self.store.finish_run(finished)
-        self._refresh_case_status(case_id)
+        self.store.recompute_case_status(case_id)
         return saved, True
-
-    def _refresh_case_status(self, case_id: str) -> None:
-        case = self.store.get_case(case_id)
-        if case is None:
-            return
-        versions = self.store.list_versions(case.id)
-        if not versions:
-            return
-        current_version_id = versions[0].id
-        runs = self.store.list_runs(case.project_id, case_id)
-        related = [run for run in runs if run.version_id == current_version_id]
-        if any(run.status == RUN_REPRODUCED for run in related) and any(
-            run.status == RUN_PASSED for run in related
-        ):
-            self.store.set_case_status(case_id, CASE_VERIFIED)
 
     def compare_versions(self, case_id: str, left: int, right: int) -> dict[str, Any]:
         versions = {item.version: item for item in self.store.list_versions(case_id)}
@@ -367,6 +377,7 @@ class FoundryService:
                             "mode": run.mode,
                             "status": run.status,
                             "summary": run.summary,
+                            "target_nodeids": list(run.target_nodeids),
                             "created_at": run.created_at,
                         }
                         for run in self.store.list_runs(project_id, case.id)

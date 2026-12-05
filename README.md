@@ -14,7 +14,7 @@ assertion message, source digest and test digest together.
 2. Add a behavior node with an expected result and source line.
 3. Ask the assistant for a source-referenced candidate, or write a test manually.
 4. Edit and save a version. Old versions are never overwritten.
-5. Confirm the run contract and execute the defect-red and fixed-green runs.
+5. Confirm the exact test target and version, then execute the defect-red and fixed-green runs.
 6. Inspect the actual assertion, download `junit.xml`, the pytest file and the project JSON.
 
 The bundled demo is a member shipping threshold: a member at exactly 3,000 minor units should pay
@@ -47,15 +47,24 @@ read tools before producing a structured judgment, explanation, pytest candidate
 Every source reference must resolve to a real `path:start-end` in the selected snapshot. Nothing is
 applied without a user action, and applying only creates or revises a draft.
 
-Model output is a candidate. Only the controlled pytest run creates a red/green conclusion.
+Model output is a candidate. Only the controlled pytest run creates a red/green conclusion, and only
+when the same named test function actually produced the observed assertion failure and the observed
+pass. A skipped, missing, duplicated or non-target result is `unverified`, never a pass.
 
 ## Verification boundary
 
 The runner copies the selected immutable snapshot into a temporary directory, writes the selected
-test and fixture, and runs `python -m pytest tests -q --maxfail=5 -p no:cacheprovider
---junitxml=...` with fixed arguments, a 30-second timeout and a 200 KB output cap. It does not accept
-model-supplied shell commands. A normal subprocess is **not a security sandbox** and does not isolate
-the network; run only trusted code.
+test and fixture, and runs only the confirmed targets:
+`python -m pytest tests/test_regression.py::<target> -q -s --maxfail=5 -p no:cacheprovider
+--junitxml=...`. A 30-second timeout terminates the process tree (`taskkill /T` on Windows,
+`killpg` on POSIX). stdout and stderr are drained while the process runs and each stream is capped
+at 200 KB; excess is discarded, not buffered. A JUnit file over the cap is marked truncated and the
+run is `unverified`. It does not accept model-supplied shell commands. A normal subprocess is
+**not a security sandbox** and does not isolate the network; run only trusted code.
+
+On startup, leftover `queued`/`running` runs and assistant tasks are marked `interrupted` with an
+explicit note and can be re-run. Saving a new test configuration prevents an older confirmed page
+from starting a run, and a run that finishes after the test version changed is stored as `stale`.
 
 ## Project shape
 
@@ -64,7 +73,7 @@ the network; run only trusted code.
 - `test_foundry/ports`: store, importer, runner and model contracts.
 - `test_foundry/adapters`: SQLite/SQLAlchemy, filesystem snapshots, pytest runner, BYOK model API.
 - `test_foundry/iface`: FastAPI/Jinja routes and the Typer CLI.
-- `migrations`: replayable empty-database migration.
+- `migrations`: replayable empty-database migrations, including target/config-generation guards.
 - `data/demo_project`: real defect/fixed pair used by the red-green proof.
 
 Read `docs/PRODUCT_BRIEF.md`, `docs/PAGES.md`, `docs/AI_CAPABILITIES.md`,

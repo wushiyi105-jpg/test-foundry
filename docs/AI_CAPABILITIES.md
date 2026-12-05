@@ -14,11 +14,13 @@ Before any request, `prepare_scope` builds:
 - only the selected source line span;
 - the explicit "send scope" shown to the user.
 
-Request count is 0. The user must confirm before the model is called. Unselected file bodies, the API key and other projects are not included.
+Request count is 0. The user must confirm before the model is called. Unselected file bodies, the API key and other projects are not included. `prepare_task` stores the current configuration generation, a hash of the base URL, model, encrypted key and update time; the task is bound to that generation.
 
 ## 2. Registered-tool planning
 
 Entry: `POST /app/assistant/{task_id}/run`.
+
+`execute_task` first claims the task with a conditional `UPDATE ... WHERE status IN ('prepared', 'error')`. Only one concurrent request can win; a second request does not run the model or overwrite the trace. `POST /app/assistant/{task_id}/cancel` sets a running task to `cancelled`; deletion or replacement of the AI configuration changes the generation and stops any further model call with `cancelled`.
 
 The planner has at most **3 tool steps** and at most **4 total model requests**. It can only choose from:
 
@@ -30,6 +32,8 @@ The planner has at most **3 tool steps** and at most **4 total model requests**.
 | `read_contract` | the project contract text |
 
 The application executes the tool and returns the observation to the model; the model chooses the next action from that observation. It cannot ask the runner to execute arbitrary code. If the model does not `finish` inside a tool step, the task is rejected rather than silently generating a proposal.
+
+`request_count` is incremented and persisted **before** each model request is sent, so timeouts, 429s and network failures are counted; a request that never leaves the process is not. Each request re-checks the captured configuration generation and refuses to send after a change or deletion.
 
 The branch is observable: with `BranchModel`, an empty `search_existing_tests` observation leads to `read_source_span`; a non-empty one leads to `read_contract`. CI runs both branches.
 
@@ -55,15 +59,15 @@ The generated test is always shown as an editable draft. It is never auto-run.
 
 Entry: `POST /app/assistant/{task_id}/apply`.
 
-`draft_new` creates a version 1 draft; `revise_existing` appends a new version to the captured case. The apply records the resulting case/version and changes the task to `applied`. Re-applying the same task returns the original result. If another edit advanced the target version, apply returns `VersionConflict` rather than overwriting.
+`draft_new` creates a version 1 draft; `revise_existing` appends a new version to the captured case. `apply_assistant_task` writes the case, version and `applied_version_id` in one transaction using deterministic UUIDv5 ids derived from the task. Re-applying a completed task returns the same result, including after a retry or concurrent duplicate; there is no half-applied state. If another edit advanced the target version, apply returns `VersionConflict` and rolls back rather than overwriting.
 
-The operator then reviews the test text and explicitly runs red/green on the project workbench. AI output and run evidence are separate; a generated test is not "verified" until the same version passes both checks.
+The operator then reviews the test text and explicitly runs red/green on the project workbench. AI output and run evidence are separate; a generated test is not "verified" until the same current version has both a red run whose named target assertion failed and a green run whose same named target passed.
 
 ## BYOK and failure handling
 
 `OpenAICompatibleClient` supports only OpenAI-compatible Chat Completions. It requires HTTP(S), rejects embedded credentials, sets `follow_redirects=False`, and reports 3xx as an error so Authorization is not forwarded to another destination. 401/403, 429, timeout, network failure, non-JSON and non-object responses get distinct readable messages.
 
-Keys are encrypted by `KeyVault` with a locally generated Fernet key. The page shows a `sk-...abc` 3+3 mask. Saving a new config clears `verified_at`; "verified" is written only after the user actively tests the connection. Deleting a config does not delete tests or runs.
+Keys are encrypted by `KeyVault` with a locally generated Fernet key. The page shows a `sk-...abc` 3+3 mask. Saving a new config clears `verified_at`; "verified" is written only after the user actively tests the connection. Deleting a config does not delete tests or runs. A config generation change or deletion after scope confirmation cancels the task before its next request; it does not silently use the new endpoint.
 
 ## Demo evidence
 

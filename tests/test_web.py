@@ -25,7 +25,7 @@ class FakeRunner:
     def __init__(self) -> None:
         self.calls = 0
 
-    def run(self, *, files, test_content, fixture_content, target_name) -> ExecutionResult:
+    def run(self, *, files, test_content, fixture_content, target_name, target_nodes=()) -> ExecutionResult:
         self.calls += 1
         source = "\n".join(item.content for item in files)
         if "MEMBER_FREE_SHIPPING_MINOR" in source:
@@ -217,6 +217,42 @@ def test_wrong_snapshot_shows_error(web_env):
     )
     assert response.status_code == 303
     assert "error=" in response.headers["location"]
+
+
+def test_stale_page_cannot_run_an_old_version(web_env):
+    client, app = web_env
+    project_id = create_project(client)
+    behavior_id = create_behavior(client, project_id)
+    case_id = create_case(client, project_id, behavior_id)
+    project = app.state.store.get_project(project_id)
+    version = app.state.store.list_versions(case_id)[0]
+    defect = app.state.store.get_revision(project.defect_revision_id) if project else None
+    assert project is not None and defect is not None
+    app.state.service.save_version(
+        case_id=case_id,
+        expected_version=1,
+        content=TEST_CONTENT + "# newer\n",
+        fixture_content=FIXTURE_CONTENT,
+        repro_steps="pytest",
+        note="newer",
+    )
+    response = client.post(
+        f"/app/projects/{project_id}/runs",
+        data={
+            "run_key": "stale-page",
+            "case_id": case_id,
+            "version_id": version.id,
+            "revision_id": project.defect_revision_id,
+            "mode": "red",
+            "expected_case_version": "1",
+            "expected_test_sha256": version.test_sha256,
+            "expected_revision_digest": defect.digest,
+        },
+    )
+    assert response.status_code == 303
+    assert "error=" in response.headers["location"]
+    assert app.state.store.list_runs(project_id, case_id) == []
+
 
 
 def test_settings_profile_and_ai_masking(web_env, monkeypatch):

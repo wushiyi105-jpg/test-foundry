@@ -25,8 +25,12 @@
     <p>状态是 <span class="mono">still_failing</span>。运行详情会列出断言消息与 pytest 输出；也可能是测试写死了缺陷版本的值，需回到编辑区修订。</p>
     <h3>版本冲突</h3>
     <p>保存会检查当前版本号。另一个页面先保存后，旧页面提交会被拒绝，不会静默覆盖。刷新工作台，比较差异后重写。</p>
-    <h3>执行超时或输出太大</h3>
-    <p>运行器会在 30 秒后终止子进程，并截断超过 200 KB 的输出。超时不会当作通过或复现；状态为 error。请在本地缩小复现范围。</p>
+    <h3>执行超时、输出太大或进程中断</h3>
+    <p>运行器在 30 秒后终止整个进程树；stdout/stderr 各最多保留 200 KB，JUnit 超过上限会标记截断并判为 <span class="mono">unverified</span>。超时或中断不会当作通过或复现。应用重启时，遗留的 queued/running 运行会标为 <span class="mono">interrupted</span> 并说明未形成结论，可重新运行。</p>
+    <h3>确认页过期或测试已更新</h3>
+    <p>开始运行前会核对项目、当前版本、测试摘要、快照摘要、模式和目标测试函数。版本已变或页面不是当前版本时拒绝执行；执行期间版本被更新则记为 <span class="mono">stale</span>。刷新后重新确认即可。</p>
+    <h3>模型配置在任务中被更换或删除</h3>
+    <p>任务准备时记录配置代际，每次请求前复核。配置改变后任务转为 <span class="mono">cancelled</span>，不会把后续请求发到新端点；需要按新配置重新准备范围。</p>
 
     <h2 id="data">数据与隐私</h2>
     <p>单人本机版把项目、源码快照、测试版本、运行记录保存在本机 SQLite；API Key 使用本机密钥加密。没有登录、团队空间或服务器权限隔离。任何能访问端口的人都能读数据，所以只应绑定 <span class="mono">127.0.0.1</span>，不要直接暴露公网。</p>
@@ -37,7 +41,7 @@
     <p>所有模型产物都是候选。应用只创建/修订草稿；运行必须由你在确认对象、快照、命令和限制后发起。没有真实 Key 时仍可手工编辑、运行和导出，但四项模型能力显示为“待接入验证”。</p>
 
     <h2 id="runner">验证边界</h2>
-    <p>验证器在临时目录中复制选定快照，写入选定测试与 fixture，用固定参数运行 <span class="mono">python -m pytest tests -q --maxfail=5</span>。它有超时、输出上限、清理临时目录和幂等运行键，但普通子进程不是完整安全沙箱，也不隔离网络。只运行你信任的代码。</p>
+    <p>验证器在临时目录中复制选定快照，写入选定测试与 fixture，只运行确认过的目标函数：<span class="mono">python -m pytest tests/test_regression.py::&lt;target&gt; -q -s --maxfail=5</span>。它有 30 秒超时、运行期输出上限、进程树终止、JUnit 限额读取、启动恢复和幂等运行键，但普通子进程不是完整安全沙箱，也不隔离网络。只运行你信任的代码。</p>
 
     <h2 id="author">作者与支持</h2>
     <p><strong>Dazhao</strong> · GitHub <a href="https://github.com/wushiyi105-jpg">@wushiyi105-jpg</a> · <a href="tel:+8617382987315">17382987315</a>。项目 slug <span class="mono">test-foundry</span>，包名 <span class="mono">test_foundry</span>，MIT 许可。</p>

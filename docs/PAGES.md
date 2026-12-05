@@ -1,16 +1,16 @@
 # Page map
 
-The app exposes 32 routes and 13 Jinja pages. All write actions are ordinary HTML forms; no client-side state is required for the main flow.
+The app exposes 31 business routes (plus health check, OpenAPI and static mount) and 13 Jinja pages. All write actions are ordinary HTML forms; no client-side state is required for the main flow.
 
 | Template | Route | Role | Main action | Empty / error / success states | Mobile treatment |
 |---|---|---|---|---|---|
 | `landing.html` | `/` | Explains the defect-to-regression promise | Open the bench, read limits | "not a sandbox" boundary note; no fake customer counts | Single column; hero and example findings stack |
 | `dashboard.html` | `/app` | Project work queue | New import; open project; settings | Empty state explains first import; project cards show verified/draft counts | Cards become a vertical list; actions remain 44px targets |
 | `project_new.html` | `/app/projects/new` | Import a defect/fixed pair | Read and build immutable snapshots | Invalid relative path, too many files, oversized file, identical snapshots all render a form error | One column; source path fields stack |
-| `workspace.html` | `/app/projects/{project_id}` | Dedicated behavior tree / editor / result bench | Add behavior; save test version; run red or green; export | Empty tree, no test, version conflict, pending run, `reproduced`/`passed`/`unexpected_pass`/`still_failing`/`error` stamps | ≤1180 result bench moves below; ≤860 shows `#tree/#editor/#result` section nav and single column |
-| `run_detail.html` | `/app/runs/{run_id}` | Evidence for one controlled run | Read command, snapshot, JUnit result and assertion excerpt; export JUnit | Missing run is 404; error has a readable reason and no fake pass | Command and assertion lines wrap; result table becomes stacked rows |
+| `workspace.html` | `/app/projects/{project_id}` | Dedicated behavior tree / editor / result bench | Add behavior; save test version; confirm target and run red or green; export | Empty tree, no test, stale page, version conflict, pending/interrupted run, `reproduced`/`passed`/`unexpected_pass`/`still_failing`/`unverified`/`stale`/`error` stamps | ≤1180 result bench moves below; ≤860 shows `#tree/#editor/#result` section nav and single column |
+| `run_detail.html` | `/app/runs/{run_id}` | Evidence for one controlled run | Read target, command, snapshot, JUnit result and assertion excerpt; export JUnit | Missing run is 404; error has a readable reason and no fake pass | Command and assertion lines wrap; result table becomes stacked rows |
 | `history.html` | `/app/projects/{project_id}/history` | Version and run diff | Pick two versions; inspect diff; return to case | No versions or no changes has an explicit empty state | Version selectors stack; diff stays vertically scrollable |
-| `assistant.html` | `/app/assistant` | Prepare, plan, generate and apply a draft | Prepare scope; confirm model request; apply candidate | No model config, no behavior, missing refs, model error, version conflict | Scope, trace and proposal stack; apply remains a clear primary action |
+| `assistant.html` | `/app/assistant` | Prepare, plan, generate and apply a draft | Prepare scope; confirm model request; cancel a running task; apply candidate | No model config, no behavior, missing refs, model error, cancelled/interrupted task, version conflict | Scope, trace and proposal stack; apply remains a clear primary action |
 | `profile.html` | `/app/me` | Local operator identity | Save display name and bench label | Says plainly there is no login or team permission | Form is one column |
 | `settings.html` | `/app/settings` | Local preferences | Change display density and default import path view | Only connected settings are shown | One column |
 | `ai_settings.html` | `/app/settings/ai` | BYOK model endpoint | Save config; test connection; clear config | Masked key, no-request-on-save notice, verified only after active test, 401/403/429/timeout/redirect errors | Form and limits stack; key field never echoes full key |

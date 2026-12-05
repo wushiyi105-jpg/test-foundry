@@ -24,8 +24,11 @@ def _service() -> FoundryService:
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     database = Database(settings.database_url)
     database.create_all()
+    store = SQLAlchemyStore(database)
+    store.recover_interrupted_runs()
+    store.recover_interrupted_tasks()
     return FoundryService(
-        store=SQLAlchemyStore(database),
+        store=store,
         importer=FileSystemSourceImporter(settings),
         runner=LocalPytestRunner(settings),
         settings=settings,

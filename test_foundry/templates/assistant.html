@@ -143,8 +143,22 @@
         <p class="mono-small" style="margin-top:12px;">{{ task.request_count }} 次请求 · 你可以检查模型接入后重新建立任务，或回到工作台手工编辑。</p>
         <a class="button secondary" href="/app/settings/ai">检查模型配置</a>
       </div>
+      {% elif task.status == 'cancelled' %}
+      <div class="panel">
+        <div class="panel-head" style="padding:0 0 12px;"><h2>任务已取消</h2><span class="status draft">cancelled</span></div>
+        <p class="muted">{{ error or '任务已取消，后续不会发送模型请求。可重新准备。' }}</p>
+      </div>
+      {% elif task.status == 'interrupted' %}
+      <div class="panel">
+        <div class="panel-head" style="padding:0 0 12px;"><h2>任务执行中断</h2><span class="status fail">interrupted</span></div>
+        <p class="muted">服务重启时发现该任务仍在运行，已保留输入与已计数请求；请重新准备或建立任务。</p>
+      </div>
       {% else %}
-      <div class="panel"><div class="status warn">任务 {{ task.status }}</div><p class="muted" style="margin-top:10px;">任务正在处理中或状态未知，请刷新。</p></div>
+      <div class="panel"><div class="status warn">任务 {{ task.status }}</div><p class="muted" style="margin-top:10px;">任务正在处理中或状态未知，请刷新。</p>
+        {% if task.status == 'running' %}
+        <form method="post" action="/app/assistant/{{ task.id }}/cancel" style="margin-top:12px;"><button type="submit" class="secondary">取消任务</button></form>
+        {% endif %}
+      </div>
       {% endif %}
     {% else %}
       <div class="panel dark">

@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from dataclasses import replace
+from datetime import datetime, timezone
 
 from sqlalchemy import (
     Integer,
@@ -11,13 +14,14 @@ from sqlalchemy import (
     create_engine,
     delete,
     select,
+    update,
 )
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from test_foundry.domain.quality import ValidationError
+from test_foundry.domain.quality import RUN_INTERRUPTED, RUN_STALE, ValidationError
 from test_foundry.domain.records import (
     AIConfig,
     AssistantTask,
@@ -33,6 +37,10 @@ from test_foundry.domain.records import (
 
 
 class VersionConflict(ValidationError):
+    pass
+
+
+class RunKeyConflict(ValidationError):
     pass
 
 
@@ -129,6 +137,7 @@ class ValidationRunRow(Base):
     stderr: Mapped[str] = mapped_column(Text)
     junit_xml: Mapped[str] = mapped_column(Text)
     run_key: Mapped[str] = mapped_column(String(80), unique=True)
+    targets_json: Mapped[str] = mapped_column(Text, default="[]")
     created_at: Mapped[str] = mapped_column(String(32))
     finished_at: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
@@ -155,6 +164,7 @@ class AssistantTaskRow(Base):
     proposal_json: Mapped[str] = mapped_column(Text)
     applied_version_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_at: Mapped[str] = mapped_column(String(32))
+    config_generation: Mapped[str] = mapped_column(String(64), default="none")
 
 
 class AIConfigRow(Base):
@@ -351,15 +361,82 @@ class SQLAlchemyStore:
         except IntegrityError as exc:
             raise VersionConflict("该测试版本已存在，请刷新后重试") from exc
 
-    def set_case_status(self, case_id: str, status: str) -> None:
-        with self.db.session() as session:
-            row = session.get(TestCaseRow, case_id)
-            if row is not None:
-                row.status = status
+    def recompute_case_status(self, case_id: str) -> str | None:
+        """Recompute verification from current-version runs in one transaction.
 
-    def create_run(self, run: ValidationRun) -> tuple[ValidationRun, bool]:
+        The final UPDATE is conditional on the version observed at the start, so
+        a concurrent save-version either wins the status reset or prevents this
+        stale computation from writing over it.
+        """
+        with self.db.session() as session:
+            case = session.get(TestCaseRow, case_id)
+            if case is None:
+                return None
+            current = session.scalar(
+                select(TestVersionRow).where(
+                    TestVersionRow.case_id == case_id,
+                    TestVersionRow.version == case.current_version,
+                )
+            )
+            if current is None:
+                return case.status
+            runs = session.scalars(
+                select(ValidationRunRow).where(
+                    ValidationRunRow.case_id == case_id,
+                    ValidationRunRow.version_id == current.id,
+                )
+            ).all()
+            red_targets: set[tuple[str, ...]] = set()
+            green_targets: set[tuple[str, ...]] = set()
+            for row in runs:
+                targets = tuple(json.loads(row.targets_json or "[]"))
+                if not targets:
+                    continue
+                if row.status == "reproduced":
+                    red_targets.add(targets)
+                elif row.status == "passed":
+                    green_targets.add(targets)
+            status = "verified" if red_targets & green_targets else "draft"
+            session.execute(
+                update(TestCaseRow)
+                .where(
+                    TestCaseRow.id == case_id,
+                    TestCaseRow.current_version == case.current_version,
+                )
+                .values(status=status)
+            )
+            return status
+
+    def is_current_version(self, case_id: str, version_id: str) -> bool:
+        with self.db.session() as session:
+            case = session.get(TestCaseRow, case_id)
+            if case is None:
+                return False
+            version = session.get(TestVersionRow, version_id)
+            return bool(version and version.case_id == case_id and version.version == case.current_version)
+
+    def create_run(
+        self,
+        run: ValidationRun,
+        *,
+        expected_case_version: int | None = None,
+        expected_test_sha256: str | None = None,
+        expected_revision_digest: str | None = None,
+    ) -> tuple[ValidationRun, bool]:
         try:
             with self.db.session() as session:
+                if expected_case_version is not None:
+                    case = session.get(TestCaseRow, run.case_id)
+                    if case is None or case.current_version != expected_case_version:
+                        raise ValidationError("测试版本已更新；请刷新页面并重新确认执行对象")
+                if expected_test_sha256 is not None:
+                    version = session.get(TestVersionRow, run.version_id)
+                    if version is None or version.test_sha256 != expected_test_sha256:
+                        raise ValidationError("测试内容已变化；请重新确认执行对象")
+                if expected_revision_digest is not None:
+                    revision = session.get(SourceRevisionRow, run.revision_id)
+                    if revision is None or revision.digest != expected_revision_digest:
+                        raise ValidationError("源码快照已变化；请重新确认执行对象")
                 session.add(_run_row(run))
                 session.flush()
                 for item in run.cases:
@@ -376,6 +453,18 @@ class SQLAlchemyStore:
             existing = self.get_run_by_key(run.run_key)
             if existing is None:
                 raise
+            same_request = (
+                existing.project_id == run.project_id
+                and existing.case_id == run.case_id
+                and existing.version_id == run.version_id
+                and existing.revision_id == run.revision_id
+                and existing.mode == run.mode
+                and existing.target_nodeids == run.target_nodeids
+            )
+            if not same_request:
+                raise RunKeyConflict(
+                    "该 run_key 已绑定另一组项目/版本/快照/模式；请刷新后重新确认"
+                ) from None
             return existing, False
 
     def get_run_by_key(self, run_key: str) -> ValidationRun | None:
@@ -388,13 +477,21 @@ class SQLAlchemyStore:
             row = session.get(ValidationRunRow, run.id)
             if row is None:
                 raise ValidationError("run not found")
-            row.status = run.status
+            case = session.get(TestCaseRow, run.case_id)
+            version = session.get(TestVersionRow, run.version_id)
+            status = run.status
+            summary = run.summary
+            if case is None or version is None or version.version != case.current_version:
+                status = RUN_STALE
+                summary = "测试版本在执行期间已更新；本次结果只保留为历史，不用于当前版本。"
+            row.status = status
             row.exit_code = run.exit_code
             row.duration_ms = run.duration_ms
-            row.summary = run.summary
+            row.summary = summary
             row.stdout = run.stdout
             row.stderr = run.stderr
             row.junit_xml = run.junit_xml
+            row.targets_json = json.dumps(list(run.target_nodeids), ensure_ascii=False)
             row.finished_at = run.finished_at
             session.execute(delete(RunCaseRow).where(RunCaseRow.run_id == run.id))
             for item in run.cases:
@@ -406,7 +503,7 @@ class SQLAlchemyStore:
                         message=item.message,
                     )
                 )
-        return run
+        return replace(run, status=status, summary=summary)
 
     def get_run(self, run_id: str) -> ValidationRun | None:
         with self.db.session() as session:
@@ -421,10 +518,176 @@ class SQLAlchemyStore:
             rows = session.scalars(query.order_by(ValidationRunRow.created_at.desc())).all()
             return [_run(row, self._cases_for(row.id)) for row in rows]
 
+    def recover_interrupted_runs(self) -> int:
+        """Mark queued/running rows left by a previous process as interrupted."""
+        now = datetime.now(timezone.utc).isoformat()
+        with self.db.session() as session:
+            result = session.execute(
+                update(ValidationRunRow)
+                .where(ValidationRunRow.status.in_(("queued", "running")))
+                .values(
+                    status=RUN_INTERRUPTED,
+                    summary="服务重启时发现该运行未完成；未形成结论，可重新执行。",
+                    finished_at=now,
+                )
+            )
+            return int(getattr(result, "rowcount", 0) or 0)
+
     def create_assistant_task(self, task: AssistantTask) -> AssistantTask:
         with self.db.session() as session:
             session.add(_assistant_row(task))
         return task
+
+    def claim_assistant_task(self, task_id: str) -> tuple[AssistantTask | None, bool]:
+        """Atomically move a prepared/error task to running; only one caller wins."""
+        with self.db.session() as session:
+            row = session.get(AssistantTaskRow, task_id)
+            if row is None:
+                return None, False
+            if row.status not in {"prepared", "error"}:
+                return _assistant(row), False
+            previous = row.status
+            result = session.execute(
+                update(AssistantTaskRow)
+                .where(AssistantTaskRow.id == task_id, AssistantTaskRow.status == previous)
+                .values(status="running")
+            )
+            if int(getattr(result, "rowcount", 0) or 0) != 1:
+                session.refresh(row)
+                return _assistant(row), False
+            row.status = "running"
+            return _assistant(row), True
+
+    def record_assistant_request(self, task_id: str, request_count: int, trace_json: str) -> bool:
+        """Persist an attempted request before it is sent, only while running."""
+        with self.db.session() as session:
+            result = session.execute(
+                update(AssistantTaskRow)
+                .where(AssistantTaskRow.id == task_id, AssistantTaskRow.status == "running")
+                .values(request_count=request_count, trace_json=trace_json)
+            )
+            return int(getattr(result, "rowcount", 0) or 0) == 1
+
+    def cancel_assistant_task(self, task_id: str) -> bool:
+        with self.db.session() as session:
+            result = session.execute(
+                update(AssistantTaskRow)
+                .where(
+                    AssistantTaskRow.id == task_id,
+                    AssistantTaskRow.status.in_(("prepared", "running")),
+                )
+                .values(status="cancelled")
+            )
+            return int(getattr(result, "rowcount", 0) or 0) == 1
+
+    def recover_interrupted_tasks(self) -> int:
+        with self.db.session() as session:
+            result = session.execute(
+                update(AssistantTaskRow)
+                .where(AssistantTaskRow.status == "running")
+                .values(status="interrupted")
+            )
+            return int(getattr(result, "rowcount", 0) or 0)
+
+    def apply_assistant_task(
+        self,
+        task_id: str,
+        case: TestCase,
+        version: TestVersion,
+        *,
+        expected_version: int | None,
+    ) -> tuple[TestCase, TestVersion]:
+        """Insert candidate case/version and mark applied in one transaction."""
+        try:
+            with self.db.session() as session:
+                task = session.get(AssistantTaskRow, task_id)
+                if task is None:
+                    raise ValidationError("助手任务不存在")
+                if task.applied_version_id:
+                    existing_version = session.get(TestVersionRow, task.applied_version_id)
+                    existing_case = (
+                        session.get(TestCaseRow, existing_version.case_id)
+                        if existing_version is not None
+                        else None
+                    )
+                    if existing_version is None or existing_case is None:
+                        raise ValidationError("已应用版本缺失")
+                    return _case(existing_case), _version(existing_version)
+                if task.status != "completed":
+                    raise ValidationError("只有已完成的候选可以应用")
+                if expected_version is not None:
+                    row = session.get(TestCaseRow, case.id)
+                    if row is None:
+                        raise ValidationError("目标测试不存在")
+                    if row.current_version != expected_version:
+                        raise VersionConflict(
+                            f"测试已被其他编辑更新（当前 v{row.current_version}，候选基于 v{expected_version}）"
+                        )
+                    session.add(_version_row(version, version.source_digest))
+                    row.current_version = version.version
+                    row.updated_at = version.created_at
+                    row.status = "draft"
+                else:
+                    if session.get(TestCaseRow, case.id) is not None:
+                        raise VersionConflict("候选测试已存在，可能已由另一请求应用")
+                    session.add(
+                        TestCaseRow(
+                            id=case.id,
+                            project_id=case.project_id,
+                            behavior_id=case.behavior_id,
+                            name=case.name,
+                            current_version=case.current_version,
+                            status=case.status,
+                            created_at=case.created_at,
+                            updated_at=case.updated_at,
+                        )
+                    )
+                    session.add(_version_row(version, version.source_digest))
+                task.status = "applied"
+                task.applied_version_id = version.id
+                session.flush()
+                return case, version
+        except IntegrityError as exc:
+            existing_task = self.get_assistant_task(task_id)
+            if existing_task is not None and existing_task.applied_version_id:
+                loaded_version = self.get_version(existing_task.applied_version_id)
+                if loaded_version is not None:
+                    loaded_case = self.get_case(loaded_version.case_id)
+                    if loaded_case is not None:
+                        return loaded_case, loaded_version
+            raise VersionConflict("候选已被另一请求应用或版本冲突，请刷新") from exc
+
+    def finish_assistant_task(
+        self, task: AssistantTask, *, expected_status: str = "running"
+    ) -> AssistantTask:
+        """Finalize only if the task is still in the expected state.
+
+        A user cancel or a startup recovery wins over a late model completion;
+        this method never overwrites a terminal cancellation with `completed`.
+        """
+        with self.db.session() as session:
+            result = session.execute(
+                update(AssistantTaskRow)
+                .where(
+                    AssistantTaskRow.id == task.id,
+                    AssistantTaskRow.status == expected_status,
+                )
+                .values(
+                    status=task.status,
+                    request_count=task.request_count,
+                    context_json=task.context_json,
+                    trace_json=task.trace_json,
+                    proposal_json=task.proposal_json,
+                    applied_version_id=task.applied_version_id,
+                )
+            )
+            if int(getattr(result, "rowcount", 0) or 0) == 1:
+                row = session.get(AssistantTaskRow, task.id)
+                return _assistant(row) if row is not None else task
+        current = self.get_assistant_task(task.id)
+        if current is None:
+            raise ValidationError("assistant task not found")
+        return current
 
     def update_assistant_task(self, task: AssistantTask) -> AssistantTask:
         with self.db.session() as session:
@@ -629,6 +892,7 @@ def _run(row: ValidationRunRow, cases: tuple[RunCase, ...]) -> ValidationRun:
         created_at=row.created_at,
         finished_at=row.finished_at,
         cases=cases,
+        target_nodeids=tuple(json.loads(row.targets_json or "[]")),
     )
 
 
@@ -649,6 +913,7 @@ def _run_row(run: ValidationRun) -> ValidationRunRow:
         stderr=run.stderr,
         junit_xml=run.junit_xml,
         run_key=run.run_key,
+        targets_json=json.dumps(list(run.target_nodeids), ensure_ascii=False),
         created_at=run.created_at,
         finished_at=run.finished_at,
     )
@@ -667,6 +932,7 @@ def _assistant(row: AssistantTaskRow) -> AssistantTask:
         proposal_json=row.proposal_json,
         applied_version_id=row.applied_version_id,
         created_at=row.created_at,
+        config_generation=row.config_generation,
     )
 
 
@@ -683,6 +949,7 @@ def _assistant_row(task: AssistantTask) -> AssistantTaskRow:
         proposal_json=task.proposal_json,
         applied_version_id=task.applied_version_id,
         created_at=task.created_at,
+        config_generation=task.config_generation,
     )
 
 

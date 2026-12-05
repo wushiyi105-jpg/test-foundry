@@ -10,12 +10,27 @@ from importlib.resources import files as resource_files
 from typing import Any
 
 from test_foundry.config import Settings
-from test_foundry.domain.quality import ValidationError, validate_fixture, validate_python_test
-from test_foundry.domain.records import AssistantTask
+from test_foundry.domain.quality import (
+    CASE_DRAFT,
+    ValidationError,
+    sha256_text,
+    validate_fixture,
+    validate_python_test,
+)
+from test_foundry.domain.records import AssistantTask, TestCase, TestVersion
 from test_foundry.ports.services import ModelClient
 from test_foundry.ports.store import Store
 
 ALLOWED_TOOLS = {"read_behavior", "search_existing_tests", "read_source_span", "read_contract"}
+
+
+class AssistantCancelled(ValidationError):
+    pass
+
+
+class ConfigChanged(ValidationError):
+    pass
+
 
 
 def utc_now() -> str:
@@ -33,10 +48,12 @@ class AssistantService:
         store: Store,
         settings: Settings,
         model_factory: Callable[[], ModelClient],
+        config_generation: Callable[[], str] | None = None,
     ) -> None:
         self.store = store
         self.settings = settings
         self.model_factory = model_factory
+        self.config_generation = config_generation or (lambda: "static")
         self.planner_prompt = _prompt("planner_v1.md")
         self.generator_prompt = _prompt("generator_v1.md")
 
@@ -106,19 +123,18 @@ class AssistantService:
             proposal_json="{}",
             applied_version_id=None,
             created_at=utc_now(),
+            config_generation=self.config_generation(),
         )
         return self.store.create_assistant_task(task)
 
     def execute_task(self, task_id: str) -> AssistantTask:
-        task = self.store.get_assistant_task(task_id)
+        task, claimed = self.store.claim_assistant_task(task_id)
         if task is None:
             raise ValidationError("助手任务不存在")
-        if task.status == "completed":
-            return task
-        if task.status == "applied":
-            return task
-        task = replace(task, status="running")
-        self.store.update_assistant_task(task)
+        if not claimed:
+            if task.status in {"completed", "applied"}:
+                return task
+            raise ValidationError(f"助手任务当前为 {task.status}，不能重复执行")
         context = json.loads(task.context_json)
         messages = [
             {"role": "system", "content": self.planner_prompt},
@@ -129,12 +145,13 @@ class AssistantService:
         plan_finished = False
         client: ModelClient | None = None
         try:
+            self._assert_config(task)
             client = self.model_factory()
             for step in range(1, 4):
                 if request_count >= self.settings.max_model_requests:
                     break
+                request_count = self._begin_request(task, request_count + 1, trace)
                 plan = client.complete_json(messages=messages, schema_name="plan_step")
-                request_count += 1
                 action = str(plan.get("action", ""))
                 if action == "finish":
                     trace.append(
@@ -184,10 +201,10 @@ class AssistantService:
                     ),
                 },
             ]
+            request_count = self._begin_request(task, request_count + 1, trace)
             proposal = client.complete_json(
                 messages=generation_messages, schema_name="test_proposal"
             )
-            request_count += 1
             clean = self._validate_proposal(proposal, context)
             finished = replace(
                 task,
@@ -196,26 +213,48 @@ class AssistantService:
                 trace_json=json.dumps(trace, ensure_ascii=False),
                 proposal_json=json.dumps(clean, ensure_ascii=False),
             )
-            return self.store.update_assistant_task(finished)
+            stored = self.store.finish_assistant_task(finished)
+            if stored.status != "completed":
+                raise AssistantCancelled("任务在生成完成前已被取消；候选未保存")
+            return stored
         except Exception as exc:
+            category = getattr(exc, "category", "validation")
             trace.append(
                 {
                     "step": len(trace) + 1,
                     "type": "error",
-                    "category": getattr(exc, "category", "validation"),
+                    "category": category,
                     "message": str(exc)[:1000],
                 }
             )
+            cancelled = isinstance(exc, (AssistantCancelled, ConfigChanged))
             failed = replace(
                 task,
-                status="error",
+                status="cancelled" if cancelled else "error",
                 request_count=request_count,
                 trace_json=json.dumps(trace, ensure_ascii=False),
             )
-            self.store.update_assistant_task(failed)
+            self.store.finish_assistant_task(failed)
             raise
 
-    def apply_task(self, task_id: str, service: Any) -> tuple[str, str]:
+    def _assert_config(self, task: AssistantTask) -> None:
+        if self.config_generation() != task.config_generation:
+            raise ConfigChanged("模型配置已更改或删除；本次任务已停止，请重新准备并确认范围")
+
+    def _begin_request(
+        self, task: AssistantTask, next_count: int, trace: list[dict[str, Any]]
+    ) -> int:
+        self._assert_config(task)
+        if not self.store.record_assistant_request(
+            task.id, next_count, json.dumps(trace, ensure_ascii=False)
+        ):
+            raise AssistantCancelled("任务已取消或不再处于运行状态；未发送下一次模型请求")
+        return next_count
+
+    def cancel_task(self, task_id: str) -> bool:
+        return self.store.cancel_assistant_task(task_id)
+
+    def apply_task(self, task_id: str, service: Any = None) -> tuple[str, str]:
         task = self.store.get_assistant_task(task_id)
         if task is None:
             raise ValidationError("助手任务不存在")
@@ -227,36 +266,68 @@ class AssistantService:
         proposal = json.loads(task.proposal_json)
         generated = proposal["generated"]
         target = context.get("target_case")
+        content = validate_python_test(
+            str(generated["test_content"]), max_bytes=self.settings.max_test_bytes
+        )
+        fixture = validate_fixture(str(generated.get("fixture_content", "") or ""))
+        stamp = utc_now()
+        project = self.store.get_project(task.project_id)
+        behavior = self.store.get_behavior(task.behavior_id)
+        if project is None or behavior is None:
+            raise ValidationError("助手任务关联的项目或行为不存在")
+        revision = self.store.get_revision(project.defect_revision_id)
+        source_digest = revision.digest if revision else project.defect_revision_id
+        action = "draft_new"
+        expected_version: int | None = None
         if target:
             case = self.store.get_case(str(target["id"]))
             if case is None:
                 raise ValidationError("目标测试不存在")
-            if case.current_version != int(target["base_version"]):
+            base_version = int(target["base_version"])
+            if case.current_version != base_version:
                 raise ValidationError("目标测试已更新，候选基于旧版本；请重新生成")
-            updated = service.save_version(
-                case_id=case.id,
-                expected_version=int(target["base_version"]),
-                content=str(generated["test_content"]),
-                fixture_content=str(generated.get("fixture_content", "")),
-                repro_steps=str(generated.get("repro_steps", "")),
-                note="AI 候选应用",
-            )
-            version = self.store.list_versions(updated.id)[0]
+            expected_version = base_version
             action = "revise_existing"
+            version = TestVersion(
+                id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"test-foundry:{task.id}:v{base_version + 1}")),
+                case_id=case.id,
+                version=base_version + 1,
+                content=content,
+                fixture_content=fixture,
+                repro_steps=str(generated.get("repro_steps", "python -m pytest tests -q"))[:2000],
+                test_sha256=sha256_text(content),
+                source_digest=source_digest,
+                note="AI 候选应用",
+                created_at=stamp,
+            )
         else:
-            case = service.create_case(
+            case = TestCase(
+                id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"test-foundry:{task.id}:case")),
                 project_id=task.project_id,
                 behavior_id=task.behavior_id,
-                name=str(generated.get("test_name", "AI 回归测试")),
-                content=str(generated["test_content"]),
-                fixture_content=str(generated.get("fixture_content", "")),
-                repro_steps=str(generated.get("repro_steps", "")),
-                note="AI 候选应用",
+                name=str(generated.get("test_name", "AI 回归测试"))[:160],
+                current_version=1,
+                status=CASE_DRAFT,
+                created_at=stamp,
+                updated_at=stamp,
             )
-            version = self.store.list_versions(case.id)[0]
-            action = "draft_new"
-        self.store.update_assistant_task(replace(task, status="applied", applied_version_id=version.id))
-        return version.id, action
+            version = TestVersion(
+                id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"test-foundry:{task.id}:v1")),
+                case_id=case.id,
+                version=1,
+                content=content,
+                fixture_content=fixture,
+                repro_steps=str(generated.get("repro_steps", "python -m pytest tests -q"))[:2000],
+                test_sha256=sha256_text(content),
+                source_digest=source_digest,
+                note="AI 候选应用",
+                created_at=stamp,
+            )
+        stored_case, stored_version = self.store.apply_assistant_task(
+            task.id, case, version, expected_version=expected_version
+        )
+        _ = stored_case
+        return stored_version.id, action
 
     def preview(self, task: AssistantTask) -> dict[str, Any]:
         context = json.loads(task.context_json)
