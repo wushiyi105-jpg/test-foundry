@@ -169,7 +169,7 @@ def main() -> None:
             page.wait_for_selector("text=已应用")
             screenshots.append(shot(page, "10-assistant-applied-1280.png"))
             link = page.get_by_role("link", name="继续编辑与验证")
-            case_url = link.get_attribute("href")
+            case_url = base + str(link.get_attribute("href"))
             assert case_url
             case_id = case_url.split("case=")[1].split("&")[0]
             page.goto(case_url, wait_until="networkidle")
