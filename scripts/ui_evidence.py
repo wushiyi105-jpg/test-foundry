@@ -209,20 +209,28 @@ def main() -> None:
             page.set_viewport_size({"width": 768, "height": 1000})
             page.goto(workspace_with_case, wait_until="networkidle")
             screenshots.append(shot(page, "19-workspace-768.png"))
-            page.set_viewport_size({"width": 390, "height": 844})
-            page.goto(workspace_with_case, wait_until="networkidle")
-            screenshots.append(shot(page, "20-workspace-390.png"))
-            page.set_viewport_size({"width": 360, "height": 800})
-            page.goto(workspace_with_case, wait_until="networkidle")
-            screenshots.append(shot(page, "21-workspace-360.png"))
 
-            page.set_viewport_size({"width": 390, "height": 844})
-            page.goto(red_url, wait_until="networkidle")
-            screenshots.append(shot(page, "22-red-run-390.png"))
-            page.goto(f"{base}/app/settings", wait_until="networkidle")
-            screenshots.append(shot(page, "23-settings-390.png"))
-            page.goto(base, wait_until="networkidle")
-            screenshots.append(shot(page, "24-landing-390.png"))
+            mobile390 = browser.new_context(
+                viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True, device_scale_factor=1
+            )
+            page390 = mobile390.new_page()
+            page390.goto(workspace_with_case, wait_until="networkidle")
+            screenshots.append(shot(page390, "20-workspace-390.png"))
+            page390.goto(red_url, wait_until="networkidle")
+            screenshots.append(shot(page390, "22-red-run-390.png"))
+            page390.goto(f"{base}/app/settings", wait_until="networkidle")
+            screenshots.append(shot(page390, "23-settings-390.png"))
+            page390.goto(base, wait_until="networkidle")
+            screenshots.append(shot(page390, "24-landing-390.png"))
+
+            mobile360 = browser.new_context(
+                viewport={"width": 360, "height": 800}, is_mobile=True, has_touch=True, device_scale_factor=1
+            )
+            page360 = mobile360.new_page()
+            page360.goto(workspace_with_case, wait_until="networkidle")
+            screenshots.append(shot(page360, "21-workspace-360.png"))
+            mobile390.close()
+            mobile360.close()
 
             page.goto(f"{base}/app/settings/ai", wait_until="networkidle")
             api_key_visible = API_SECRET in page.content()
