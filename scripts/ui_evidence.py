@@ -8,6 +8,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -70,12 +71,7 @@ def main() -> None:
     model.start()
     app_port = free_port()
     base = f"http://127.0.0.1:{app_port}"
-    runtime = ARTIFACTS / "runtime"
-    if runtime.exists():
-        for child in runtime.iterdir():
-            if child.is_file():
-                child.unlink()
-    runtime.mkdir(exist_ok=True)
+    runtime = Path(tempfile.mkdtemp(prefix="tf-ui-runtime-"))
     env = os.environ.copy()
     env.update(
         {
@@ -233,6 +229,16 @@ def main() -> None:
             browser.close()
 
         client = httpx.Client(base_url=base, timeout=30)
+        for item in screenshots:
+            name = str(item["name"])
+            expected = 1280
+            if "-768." in name:
+                expected = 768
+            elif "-390." in name:
+                expected = 390
+            elif "-360." in name:
+                expected = 360
+            assert item["width"] == expected, (name, item["width"], expected)
         project_export = client.get(f"/exports/projects/{project_id}.json").json()
         assistant_export = client.get(f"/exports/assistant/{task_id}.json").json()
         red_junit = write_download(client, f"/exports/runs/{red_id}/junit.xml", "junit-red.xml")

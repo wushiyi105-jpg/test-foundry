@@ -189,6 +189,7 @@ input:focus, textarea:focus, select:focus { border-color: var(--signal); box-sha
 .workspace-title { display: flex; justify-content: space-between; gap: 20px; align-items: start; }
 .workspace-title h1 { font-size: clamp(2rem, 3.6vw, 3.5rem); }
 .workspace-meta { display: flex; flex-wrap: wrap; gap: 8px 20px; margin-top: 9px; font: 0.72rem/1.4 var(--mono); color: var(--muted); }
+.workspace-meta span { min-width: 0; overflow-wrap: anywhere; }
 .mobile-jump { display: none; position: sticky; top: 62px; z-index: 12; background: var(--paper); border-bottom: 1px solid var(--line-strong); padding: 8px 0; gap: 8px; overflow-x: auto; }
 .mobile-jump a { min-height: 40px; padding: 8px 12px; border: 1px solid var(--line-strong); text-decoration: none; white-space: nowrap; font-size: 0.82rem; }
 .workbench { display: grid; grid-template-columns: 248px minmax(0, 1fr) 348px; min-height: 720px; border-bottom: 1px solid var(--ink); }
@@ -232,7 +233,8 @@ input:focus, textarea:focus, select:focus { border-color: var(--signal); box-sha
 .run-card p { margin: 0 0 8px; color: #bec9c0; font-size: 0.8rem; }
 .run-card .mono-small { color: #95a79a; }
 .run-form { border-top: 1px solid #39463e; padding-top: 12px; margin-top: 12px; }
-.run-contract { display: grid; gap: 6px; padding: 10px; background: #171f1a; border: 1px solid #333f37; font: 0.66rem/1.55 var(--mono); color: #aab8ae; }
+.run-contract { display: grid; gap: 6px; padding: 10px; background: #171f1a; border: 1px solid #333f37; font: 0.66rem/1.55 var(--mono); color: #aab8ae; min-width: 0; overflow-wrap: anywhere; }
+.run-contract > div { min-width: 0; overflow-wrap: anywhere; }
 .run-contract b { color: #e1e9e2; font-weight: 600; }
 .run-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
 .run-actions button { font-size: 0.76rem; padding: 8px; }
