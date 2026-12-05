@@ -211,7 +211,11 @@ def main() -> None:
             screenshots.append(shot(page, "19-workspace-768.png"))
 
             mobile390 = browser.new_context(
-                viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True, device_scale_factor=1
+                viewport={"width": 390, "height": 844},
+                screen={"width": 390, "height": 844},
+                is_mobile=True,
+                has_touch=True,
+                device_scale_factor=1,
             )
             page390 = mobile390.new_page()
             page390.goto(workspace_with_case, wait_until="networkidle")
@@ -224,7 +228,11 @@ def main() -> None:
             screenshots.append(shot(page390, "24-landing-390.png"))
 
             mobile360 = browser.new_context(
-                viewport={"width": 360, "height": 800}, is_mobile=True, has_touch=True, device_scale_factor=1
+                viewport={"width": 360, "height": 800},
+                screen={"width": 360, "height": 800},
+                is_mobile=True,
+                has_touch=True,
+                device_scale_factor=1,
             )
             page360 = mobile360.new_page()
             page360.goto(workspace_with_case, wait_until="networkidle")
