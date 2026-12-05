@@ -87,7 +87,9 @@ class LocalPytestRunner:
                 stderr=subprocess.PIPE,
                 start_new_session=os.name != "nt",
                 creationflags=(
-                    subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+                    int(getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+                    if os.name == "nt"
+                    else 0
                 ),
             )
             stdout_capture = _Capture(self.settings.max_output_bytes)
@@ -198,7 +200,11 @@ def _kill_tree(process: subprocess.Popen[bytes]) -> None:
                 timeout=KILL_GRACE_SECONDS,
             )
         else:
-            os.killpg(os.getpgid(process.pid), signal.SIGKILL)  # type: ignore[attr-defined]
+            killpg = getattr(os, "killpg", None)
+            getpgid = getattr(os, "getpgid", None)
+            sigkill = getattr(signal, "SIGKILL", None)
+            if killpg is not None and getpgid is not None and sigkill is not None:
+                killpg(getpgid(process.pid), sigkill)
     except (ProcessLookupError, PermissionError, OSError, subprocess.TimeoutExpired):
         with contextlib.suppress(OSError):
             process.kill()
