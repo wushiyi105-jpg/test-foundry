@@ -42,7 +42,7 @@
       <div class="panel-body" style="padding:0 18px;">
         {% for item in run.cases %}
         <div style="padding:14px 0;border-bottom:1px solid var(--line);">
-          <div style="display:flex;justify-content:space-between;gap:12px;"><strong class="mono" style="font-size:.78rem;">{{ item.nodeid }}</strong><span class="status {{ item.status|status_tone }}">{{ item.status }}</span></div>
+          <div class="case-row"><strong class="mono" style="font-size:.78rem;">{{ item.nodeid }}</strong><span class="status {{ item.status|status_tone }}">{{ item.status }}</span></div>
           {% if item.message %}<pre style="margin-top:8px;color:var(--fail);background:var(--fail-soft);padding:10px;">{{ item.message }}</pre>{% endif %}
         </div>
         {% else %}
