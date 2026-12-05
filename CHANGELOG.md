@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1 — 2026-12-05
+
+- Documentation/evidence correction only; product behavior and API are unchanged from 0.1.0.
+- Clarified the synthetic browser trace: two read tools (`read_behavior`, `search_existing_tests`) then `finish`; the result-dependent branch is covered separately by `BranchModel`.
+- Fixed mobile evidence overflow at 390/360 and isolated runtime keys/databases from the uploaded artifact.
+
 ## 0.1.0 — 2026-12-05
 
 - First build: immutable defect/fixed source snapshots, behavior tree, versioned pytest and fixture editor.

@@ -34,17 +34,17 @@ commit, run/job IDs and artifact digests. At the time this file was written, the
 - Pytest: the full defined suite executed on Python 3.10 and 3.12 with JUnit artifacts.
 - Wheel: installed outside the source tree; `test-foundry --help`, module entry point, templates and prompts were checked.
 - Browser: the full import -> behavior -> BYOK -> assistant -> apply -> edit -> red -> green -> history -> export flow ran in Chromium; 1280/768/390 screenshots and the 360 mobile screenshot (Firefox, because the observed headless Chromium layout floor was 380px) plus the evidence zip are uploaded.
-- The browser flow's synthetic model recorded 3 planner tools, 4 assistant requests, 5 model requests, a redirect probe with zero forwarded requests, and a masked key.
+- The browser flow's synthetic model recorded two read tools and three planner steps (the third is `finish`), 4 assistant requests, 5 model requests, a redirect probe with zero forwarded requests, and a masked key.
 - The first red/green pair used the same test version: red `reproduced`, green `passed`.
 
 ## Not claimed
 
 - No real third-party model endpoint or real user key was used in acceptance.
 - The runner remains a resource-limited subprocess, **not a security sandbox**, and does not isolate the network.
-- No team login, multi-tenant permissions or production hosted execution exists in 0.1.0.
+- No team login, multi-tenant permissions or production hosted execution exists in 0.1.1.
 - The author is Dazhao per the build instruction; the user's global preference says shiyi for all works. This conflict is recorded rather than silently resolved.
 
 ## Next gate
 
-Tag the exact verified commit as `v0.1.0` and publish release notes. Do not move the tag or reuse the
-version for later changes; use `0.1.1` and a new CI run.
+Tag the exact verified commit as `v0.1.1` and publish release notes. Do not move the tag or reuse the
+version for later changes; use `0.1.2` and a new CI run.

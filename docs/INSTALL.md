@@ -73,7 +73,7 @@ The Fernet key is generated under the runtime directory on first use. Do not com
 
 ## Supported inputs and exports
 
-Inputs are text source trees; binary files are skipped, maximum 100 files per snapshot and 200 KB per file. Pytest is the only test framework in 0.1.0.
+Inputs are text source trees; binary files are skipped, maximum 100 files per snapshot and 200 KB per file. Pytest is the only test framework in 0.1.1.
 
 Exports:
 

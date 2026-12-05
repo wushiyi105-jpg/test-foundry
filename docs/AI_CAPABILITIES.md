@@ -69,7 +69,7 @@ Keys are encrypted by `KeyVault` with a locally generated Fernet key. The page s
 
 `scripts/synthetic_model.py` is a local OpenAI-compatible server with `/metrics` and a deliberate `/redirect` probe. `scripts/ui_evidence.py` uses it to exercise the real HTTP path, records the assistant task trace, exports the test and JUnit, and captures four viewport classes. It is intended for CI and does not use a real model key.
 
-Expected synthetic trace: `read_behavior` -> `search_existing_tests` -> `read_source_span` -> finish; request count 4, with five model requests total including the explicit connection test. Redirect probe: target requests 0, no Authorization received at the target.
+Expected synthetic browser trace: `read_behavior` -> `search_existing_tests` -> `finish` (two read tools, three planner steps); request count 4, with five model requests total including the explicit connection test. The `BranchModel` test separately drives an empty search to `read_source_span` and a non-empty search to `read_contract`, proving that the next action depends on the observation. Redirect probe: target requests 0, no Authorization received at the target.
 
 ## Limits
 
