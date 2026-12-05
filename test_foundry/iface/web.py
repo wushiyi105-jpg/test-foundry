@@ -89,7 +89,10 @@ def create_app(
 
     def redirect(path: str, **params: str) -> RedirectResponse:
         query = urlencode({key: value for key, value in params.items() if value})
-        return RedirectResponse(f"{path}?{query}" if query else path, status_code=303)
+        if not query:
+            return RedirectResponse(path, status_code=303)
+        separator = "&" if "?" in path else "?"
+        return RedirectResponse(f"{path}{separator}{query}", status_code=303)
 
     @app.exception_handler(404)
     async def not_found(request: Request, exc: object) -> HTMLResponse:
@@ -500,29 +503,27 @@ def create_app(
             )
         except ValidationError as exc:
             return redirect("/app/assistant", project=project_id, behavior=behavior_id, error=str(exc))
-        return redirect(f"/app/assistant?task={task.id}")
+        return redirect("/app/assistant", task=task.id)
 
     @app.post("/app/assistant/{task_id}/run")
     def run_assistant(task_id: str) -> Response:
         try:
             assistant.execute_task(task_id)
         except (ValidationError, ModelError) as exc:
-            return redirect(f"/app/assistant?task={task_id}&error={exc}")
-        return redirect(f"/app/assistant?task={task_id}", notice="模型候选已生成，等待你确认应用。")
+            return redirect("/app/assistant", task=task_id, error=str(exc))
+        return redirect("/app/assistant", task=task_id, notice="模型候选已生成，等待你确认应用。")
 
     @app.post("/app/assistant/{task_id}/apply")
     def apply_assistant(task_id: str) -> Response:
         try:
             version_id, action = assistant.apply_task(task_id, service)
-        except VersionConflict as exc:
-            return redirect(f"/app/assistant?task={task_id}&error={exc}")
-        except ValidationError as exc:
-            return redirect(f"/app/assistant?task={task_id}&error={exc}")
+        except (ValidationError, VersionConflict) as exc:
+            return redirect("/app/assistant", task=task_id, error=str(exc))
         version_obj = store.get_version(version_id)
         if version_obj is None:
-            return redirect(f"/app/assistant?task={task_id}", notice="候选已应用。")
+            return redirect("/app/assistant", task=task_id, notice="候选已应用。")
         notice = "候选已修订为新的测试版本。" if action == "revise_existing" else "候选已建立为测试草稿 v1。"
-        return redirect(f"/app/assistant?task={task_id}", notice=notice)
+        return redirect("/app/assistant", task=task_id, notice=notice)
 
     @app.get("/app/me", response_class=HTMLResponse)
     def profile_page(request: Request) -> HTMLResponse:

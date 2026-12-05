@@ -295,11 +295,14 @@ def test_assistant_scope_run_and_apply(web_env):
     task_id = task_url.split("task=")[1]
     run = client.post(f"/app/assistant/{task_id}/run")
     assert run.status_code == 303
+    assert run.headers["location"].count("?") == 1
+    assert "?notice=" in run.headers["location"] or "&notice=" in run.headers["location"]
     proposal = client.get(f"/app/assistant?task={task_id}")
     assert "判断、解释与候选测试" in proposal.text
     assert "会员 3000 分免运边界" in proposal.text
     apply = client.post(f"/app/assistant/{task_id}/apply")
     assert apply.status_code == 303
+    assert apply.headers["location"].count("?") == 1
     applied = client.get(f"/app/assistant?task={task_id}")
     assert "已应用" in applied.text
     assert len(app.state.store.list_cases(project_id)) == 1
