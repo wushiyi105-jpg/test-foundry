@@ -315,6 +315,9 @@ input:focus, textarea:focus, select:focus { border-color: var(--signal); box-sha
   .brand-sub, .bar-state span { display: none; }
   .bar-state { margin-left: 0; }
   h1 { font-size: 2.45rem; }
+  .workspace-title { flex-direction: column; gap: 12px; }
+  .workspace-title > div { min-width: 0; }
+  .workspace-title .actions { width: 100%; }
   .hero { padding-top: 28px; gap: 26px; }
   .hero-foot { gap: 14px; }
   .metric { min-width: calc(50% - 8px); }
