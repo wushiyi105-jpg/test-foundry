@@ -194,5 +194,5 @@ def assistant(store: SQLAlchemyStore, tmp_path: Path) -> AssistantService:
     return AssistantService(
         store=store,
         settings=settings,
-        model_factory=lambda: ScriptedModel([]),
+        model_factory=lambda _config: ScriptedModel([]),
     )

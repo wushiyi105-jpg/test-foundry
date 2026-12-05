@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import threading
 import uuid
 
 import pytest
+from sqlalchemy import event
 
-from test_foundry.adapters.db import RunKeyConflict, SQLAlchemyStore, VersionConflict
+from test_foundry.adapters.db import Database, RunKeyConflict, SQLAlchemyStore, VersionConflict
 from test_foundry.domain.quality import sha256_text
 from test_foundry.domain.records import (
     AIConfig,
@@ -319,3 +321,73 @@ def test_apply_assistant_task_is_idempotent(store: SQLAlchemyStore):
     assert store.get_case(case_id) is not None
     assert len(store.list_versions(case_id)) == 1
     assert store.get_assistant_task(task.id).applied_version_id == version.id
+
+
+def test_create_run_rejects_stale_confirmation_after_concurrent_update(tmp_path):
+    database = Database(f"sqlite:///{(tmp_path / 'race.db').as_posix()}")
+    database.create_all()
+    store = SQLAlchemyStore(database)
+    project = seed_project(store)
+    case, version = seed_case(store, project)
+    next_version = TestVersion(
+        str(uuid.uuid4()),
+        case.id,
+        2,
+        TEST_CONTENT + "# concurrent\n",
+        "",
+        "pytest",
+        sha256_text(TEST_CONTENT + "# concurrent\n"),
+        "digest",
+        "concurrent",
+        now(),
+    )
+    locked = threading.Event()
+    release = threading.Event()
+    errors: list[BaseException] = []
+    result: dict[str, object] = {}
+
+    def pause_writer(
+        conn: object, cursor: object, statement: str, parameters: object, context: object, executemany: object
+    ) -> None:
+        del conn, cursor, parameters, context, executemany
+        if (
+            threading.current_thread().name == "version-writer"
+            and "UPDATE TEST_CASES" in str(statement).upper()
+        ):
+            locked.set()
+            assert release.wait(5)
+
+    event.listen(database.engine, "before_cursor_execute", pause_writer)
+
+    def write_version() -> None:
+        try:
+            store.save_version(case.id, 1, next_version)
+        except BaseException as exc:
+            errors.append(exc)
+
+    def read_old_confirmation() -> None:
+        try:
+            result["value"] = store.create_run(
+                run_row(project, case, version, "stale-race"),
+                expected_case_version=1,
+                expected_test_sha256=version.test_sha256,
+                expected_revision_digest="d" * 64,
+            )
+        except BaseException as exc:
+            errors.append(exc)
+
+    writer = threading.Thread(target=write_version, name="version-writer")
+    writer.start()
+    assert locked.wait(5)
+    reader = threading.Thread(target=read_old_confirmation, name="old-confirmation")
+    reader.start()
+    release.set()
+    writer.join(5)
+    reader.join(5)
+    event.remove(database.engine, "before_cursor_execute", pause_writer)
+    assert not writer.is_alive()
+    assert not reader.is_alive()
+    assert "value" not in result
+    assert errors
+    assert "已更新" in str(errors[0])
+    assert store.list_runs(project.id) == []

@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import json
+import threading
+from dataclasses import replace
 
 import pytest
 
 from test_foundry.app.assistant import AssistantService
 from test_foundry.domain.quality import ValidationError
+from test_foundry.domain.records import AIConfig
 from test_foundry.ports.services import ModelClient
 from tests.conftest import (
     PROPOSAL,
@@ -21,7 +24,7 @@ def make_assistant(service, model: ModelClient, generation=None) -> AssistantSer
     return AssistantService(
         store=service.store,
         settings=service.settings,
-        model_factory=lambda: model,
+        model_factory=lambda _config: model,
         config_generation=generation,
     )
 
@@ -271,7 +274,9 @@ def test_read_source_span_rejects_out_of_scope_path(service):
 def test_config_generation_is_checked_before_every_request(service):
     project = make_project(service)
     behavior = add_behavior(service, project)
-    generation = ["g1"]
+    service.store.save_ai_config(
+        AIConfig("default", "https://old.example/v1", "old", "cipher", None, "g1")
+    )
 
     class SwitchingModel:
         def __init__(self):
@@ -279,11 +284,13 @@ def test_config_generation_is_checked_before_every_request(service):
 
         def complete_json(self, *, messages, schema_name):
             self.calls += 1
-            generation[0] = "g2"
+            service.store.save_ai_config(
+                AIConfig("default", "https://new.example/v1", "new", "cipher2", None, "g2")
+            )
             return plan_tool("read_behavior")
 
     model = SwitchingModel()
-    assistant = make_assistant(service, model, generation=lambda: generation[0])
+    assistant = make_assistant(service, model)
     task = assistant.prepare_task(
         project_id=project.id,
         behavior_id=behavior.id,
@@ -295,6 +302,119 @@ def test_config_generation_is_checked_before_every_request(service):
     assert saved.status == "cancelled"
     assert saved.request_count == 1
     assert model.calls == 1
+
+
+def test_cancel_between_client_creation_and_send_permit_prevents_send(service):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    ready = threading.Event()
+    release = threading.Event()
+    errors: list[BaseException] = []
+
+    class RecordingModel:
+        def __init__(self):
+            self.calls = 0
+
+        def complete_json(self, *, messages, schema_name):
+            self.calls += 1
+            return {"action": "finish", "reason": "done"}
+
+    model = RecordingModel()
+
+    def factory(_config):
+        ready.set()
+        assert release.wait(5)
+        return model
+
+    assistant = AssistantService(
+        store=service.store,
+        settings=service.settings,
+        model_factory=factory,
+    )
+    task = assistant.prepare_task(
+        project_id=project.id,
+        behavior_id=behavior.id,
+        revision_id=project.defect_revision_id,
+    )
+
+    def run() -> None:
+        try:
+            assistant.execute_task(task.id)
+        except BaseException as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    assert ready.wait(5)
+    assert assistant.cancel_task(task.id) is True
+    release.set()
+    thread.join(5)
+    assert not thread.is_alive()
+    assert isinstance(errors[0], ValidationError)
+    assert "取消" in str(errors[0])
+    assert model.calls == 0
+    saved = service.store.get_assistant_task(task.id)
+    assert saved.status == "cancelled"
+    assert saved.request_count == 0
+
+
+def test_config_change_between_client_creation_and_send_permit_prevents_send(service):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    service.store.save_ai_config(
+        AIConfig("default", "https://old.example/v1", "old", "cipher", None, "g1")
+    )
+    ready = threading.Event()
+    release = threading.Event()
+    errors: list[BaseException] = []
+
+    class RecordingModel:
+        def __init__(self):
+            self.calls = 0
+
+        def complete_json(self, *, messages, schema_name):
+            self.calls += 1
+            return {"action": "finish", "reason": "done"}
+
+    model = RecordingModel()
+
+    def factory(_config):
+        ready.set()
+        assert release.wait(5)
+        return model
+
+    assistant = AssistantService(
+        store=service.store,
+        settings=service.settings,
+        model_factory=factory,
+    )
+    task = assistant.prepare_task(
+        project_id=project.id,
+        behavior_id=behavior.id,
+        revision_id=project.defect_revision_id,
+    )
+
+    def run() -> None:
+        try:
+            assistant.execute_task(task.id)
+        except BaseException as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    assert ready.wait(5)
+    service.store.save_ai_config(
+        AIConfig("default", "https://new.example/v1", "new", "cipher2", None, "g2")
+    )
+    release.set()
+    thread.join(5)
+    assert not thread.is_alive()
+    assert isinstance(errors[0], ValidationError)
+    assert "配置已更改" in str(errors[0])
+    assert model.calls == 0
+    saved = service.store.get_assistant_task(task.id)
+    assert saved.status == "cancelled"
+    assert saved.request_count == 0
 
 
 def test_cancel_wins_over_a_late_model_completion(service):
@@ -347,3 +467,75 @@ def test_failed_model_attempt_is_counted(service):
     saved = service.store.get_assistant_task(task.id)
     assert saved.status == "error"
     assert saved.request_count == 1
+
+
+def test_retry_keeps_cumulative_request_count_and_trace(service):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+
+    class FailingModel:
+        def complete_json(self, *, messages, schema_name):
+            raise RuntimeError("network down")
+
+    first = make_assistant(service, FailingModel())
+    task = first.prepare_task(
+        project_id=project.id,
+        behavior_id=behavior.id,
+        revision_id=project.defect_revision_id,
+    )
+    with pytest.raises(RuntimeError):
+        first.execute_task(task.id)
+
+    model = ScriptedModel(
+        [
+            {"action": "finish", "reason": "done"},
+            json.loads(json.dumps(PROPOSAL)),
+        ]
+    )
+    second = make_assistant(service, model)
+    completed = second.execute_task(task.id)
+    assert completed.status == "completed"
+    assert completed.request_count == 3
+    trace = json.loads(completed.trace_json)
+    assert trace[0]["type"] == "error"
+    assert trace[-1]["type"] == "finish"
+    assert len(model.calls) == 2
+
+
+def test_retry_cannot_exceed_cumulative_request_budget(service):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+
+    class FailingModel:
+        def complete_json(self, *, messages, schema_name):
+            raise RuntimeError("network down")
+
+    first = make_assistant(service, FailingModel())
+    task = first.prepare_task(
+        project_id=project.id,
+        behavior_id=behavior.id,
+        revision_id=project.defect_revision_id,
+    )
+    with pytest.raises(RuntimeError):
+        first.execute_task(task.id)
+
+    class NoMoreModel:
+        def __init__(self):
+            self.calls = 0
+
+        def complete_json(self, *, messages, schema_name):
+            self.calls += 1
+            return {"action": "finish", "reason": "done"}
+
+    model = NoMoreModel()
+    second = AssistantService(
+        store=service.store,
+        settings=replace(service.settings, max_model_requests=2),
+        model_factory=lambda _config: model,
+    )
+    with pytest.raises(ValidationError, match="预算"):
+        second.execute_task(task.id)
+    saved = service.store.get_assistant_task(task.id)
+    assert saved.status == "error"
+    assert saved.request_count == 2
+    assert model.calls == 1

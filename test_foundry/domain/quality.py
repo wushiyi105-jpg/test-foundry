@@ -6,7 +6,7 @@ import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 
-from test_foundry.domain.records import RunCase
+from test_foundry.domain.records import AIConfig, RunCase
 
 RUN_REPRODUCED = "reproduced"
 RUN_PASSED = "passed"
@@ -29,6 +29,16 @@ class ValidationError(ValueError):
 
 def sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def ai_config_generation(config: AIConfig | None) -> str:
+    """Stable generation for the exact model configuration in use."""
+    if config is None:
+        return "none"
+    raw = "\x1f".join(
+        [config.base_url, config.model, config.encrypted_key, config.updated_at]
+    )
+    return sha256_text(raw)
 
 
 def clean_slug(value: str, *, field: str = "name") -> str:
@@ -138,10 +148,24 @@ def parse_junit(xml_text: str) -> ParsedJUnit:
             else:
                 status, node = "passed", None
             message = "" if node is None else (node.attrib.get("message") or (node.text or ""))[:4000]
+            failure_type = "" if node is None else node.attrib.get("type", "")[:200]
+            failure_text = (
+                ""
+                if node is None
+                else f"{node.attrib.get('message', '')}\n{node.text or ''}"[:12000]
+            )
             classname = item.attrib.get("classname", "")
             name = item.attrib.get("name", "")
             nodeid = f"{classname}::{name}" if classname else name
-            cases.append(RunCase(nodeid=nodeid, status=status, message=message))
+            cases.append(
+                RunCase(
+                    nodeid=nodeid,
+                    status=status,
+                    message=message,
+                    failure_type=failure_type,
+                    failure_text=failure_text,
+                )
+            )
     return ParsedJUnit(tuple(cases), tests, failures, errors, skipped)
 
 
@@ -183,7 +207,7 @@ def classify_run(
             return RUN_UNEXPECTED_PASS
         failed = [case for case in rows if case.status == "failed"]
         if exit_code != 0 and len(failed) == len(rows):
-            if all(_assertion_failure(case.message) for case in failed):
+            if all(_assertion_failure(case) for case in failed):
                 return RUN_REPRODUCED
             return RUN_UNVERIFIED
         return RUN_UNVERIFIED if any(case.status == "passed" for case in rows) else RUN_ERROR
@@ -205,9 +229,37 @@ def _case_function(nodeid: str) -> str:
     return nodeid.rsplit("::", 1)[-1].strip()
 
 
-def _assertion_failure(message: str) -> bool:
-    text = message.lower()
-    return bool(text.strip()) and ("assert" in text or "assertionerror" in text)
+def _assertion_failure(case: RunCase) -> bool:
+    """Accept only an assertion failure, not a keyword inside another error.
+
+    pytest's JUnit XML does not always carry a ``type`` attribute, so the
+    traceback's exception line is the primary fallback. ``AssertionError`` from
+    ``assert`` or an explicit raise is accepted; ``ValueError("assert failed")``,
+    ``Failed("assert failed")`` and other exceptions are not.
+    """
+    if case.failure_type:
+        return _is_assertion_type(case.failure_type)
+    detail = case.failure_text or case.message
+    if not detail.strip():
+        return False
+    exception_lines = _EXCEPTION_LINE.findall(detail)
+    if exception_lines:
+        return _is_assertion_type(exception_lines[-1])
+    if _PYTEST_ASSERT_LINE.search(detail):
+        return True
+    head = detail.strip().splitlines()[0].strip()
+    return bool(head.startswith("assert ") or _is_assertion_type(head.split(":", 1)[0]))
+
+
+def _is_assertion_type(value: str) -> bool:
+    normalized = value.strip().strip("'\"").rsplit(".", 1)[-1]
+    return normalized == "AssertionError"
+
+
+_EXCEPTION_LINE = re.compile(
+    r"(?m)^E\s+([A-Za-z_][\w.]*)(?::(?:\s|$)|$)"
+)
+_PYTEST_ASSERT_LINE = re.compile(r"(?m)^E\s+assert\b")
 
 
 def summarize_run(status: str, parsed: ParsedJUnit) -> str:

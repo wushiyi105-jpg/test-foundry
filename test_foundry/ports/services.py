@@ -23,6 +23,8 @@ class ExecutionResult:
     stdout_truncated: bool = False
     stderr_truncated: bool = False
     junit_truncated: bool = False
+    process_tree_terminated: bool = False
+    process_tree_incomplete: bool = False
 
 
 class PytestRunner(Protocol):

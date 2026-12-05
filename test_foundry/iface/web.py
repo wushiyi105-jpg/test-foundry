@@ -26,7 +26,6 @@ from test_foundry.config import Settings, settings_from_env
 from test_foundry.domain.quality import (
     CASE_VERIFIED,
     ValidationError,
-    sha256_text,
 )
 from test_foundry.domain.records import AIConfig
 from test_foundry.ports.services import ModelClient
@@ -38,7 +37,7 @@ STATIC_DIR = PACKAGE_ROOT / "static"
 
 def create_app(
     settings: Settings | None = None,
-    model_factory: Callable[[], ModelClient] | None = None,
+    model_factory: Callable[[AIConfig | None], ModelClient] | None = None,
 ) -> FastAPI:
     settings = settings or settings_from_env()
     settings.data_dir.mkdir(parents=True, exist_ok=True)
@@ -52,17 +51,7 @@ def create_app(
     service = FoundryService(store=store, importer=importer, runner=runner, settings=settings)
     vault = KeyVault(settings.data_dir)
 
-    def config_generation() -> str:
-        config = store.get_ai_config()
-        if config is None:
-            return "none"
-        raw = "\x1f".join(
-            [config.base_url, config.model, config.encrypted_key, config.updated_at]
-        )
-        return sha256_text(raw)
-
-    def default_model_factory() -> ModelClient:
-        config = store.get_ai_config()
+    def default_model_factory(config: AIConfig | None = None) -> ModelClient:
         if config is None:
             raise ModelError("尚未配置模型，请先在模型接入页保存 Base URL、模型与 Key", category="config")
         try:
@@ -75,7 +64,6 @@ def create_app(
         store=store,
         settings=settings,
         model_factory=model_factory or default_model_factory,
-        config_generation=config_generation,
     )
 
     app = FastAPI(title="Test Foundry", version=__version__, docs_url=None, redoc_url=None)

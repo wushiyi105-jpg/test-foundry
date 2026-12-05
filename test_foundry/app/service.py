@@ -14,6 +14,7 @@ from test_foundry.domain.quality import (
     RUN_ERROR,
     RUN_QUEUED,
     RUN_UNVERIFIED,
+    ParsedJUnit,
     ValidationError,
     classify_run,
     parse_junit,
@@ -288,7 +289,9 @@ class FoundryService:
                 target_name=case.name,
                 target_nodes=targets,
             )
-            parsed = parse_junit(result.junit_xml)
+            parsed = parse_junit(result.junit_xml) if not (
+                result.timed_out or result.junit_truncated
+            ) else ParsedJUnit((), 0, 0, 0, 0)
             status = classify_run(mode, result.exit_code, parsed, targets)
             summary = summarize_run(status, parsed)
             if result.timed_out:
@@ -299,6 +302,11 @@ class FoundryService:
             elif result.junit_truncated:
                 status = RUN_UNVERIFIED
                 summary = "JUnit 超过输出上限，已截断；无法证明目标断言，未验证。"
+            elif result.process_tree_incomplete:
+                status = RUN_UNVERIFIED
+                summary = "子进程清理未能完全确认；本次结果不作为可信结论。"
+            elif result.process_tree_terminated:
+                summary += " 执行结束后发现仍存活的子进程，已终止进程树。"
             elif result.stdout_truncated or result.stderr_truncated:
                 summary += " 运行输出超过上限，已在采集阶段截断。"
             finished = replace(

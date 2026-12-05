@@ -17,7 +17,7 @@ from test_foundry.domain.quality import (
     validate_fixture,
     validate_python_test,
 )
-from test_foundry.domain.records import AssistantTask, TestCase, TestVersion
+from test_foundry.domain.records import AIConfig, AssistantTask, TestCase, TestVersion
 from test_foundry.ports.services import ModelClient
 from test_foundry.ports.store import Store
 
@@ -41,21 +41,31 @@ def _prompt(name: str) -> str:
     return resource_files("test_foundry.prompts").joinpath(name).read_text(encoding="utf-8")
 
 
+def _next_trace_step(trace: list[dict[str, Any]]) -> int:
+    steps = [int(item.get("step", 0)) for item in trace if isinstance(item, dict)]
+    return (max(steps) if steps else 0) + 1
+
+
 class AssistantService:
     def __init__(
         self,
         *,
         store: Store,
         settings: Settings,
-        model_factory: Callable[[], ModelClient],
+        model_factory: Callable[[AIConfig | None], ModelClient],
         config_generation: Callable[[], str] | None = None,
     ) -> None:
         self.store = store
         self.settings = settings
         self.model_factory = model_factory
-        self.config_generation = config_generation or (lambda: "static")
+        self._legacy_config_generation = config_generation
         self.planner_prompt = _prompt("planner_v1.md")
         self.generator_prompt = _prompt("generator_v1.md")
+
+    def _config_snapshot(self) -> tuple[AIConfig | None, str]:
+        if self._legacy_config_generation is not None:
+            return self.store.get_ai_config(), self._legacy_config_generation()
+        return self.store.get_ai_config_snapshot()
 
     def prepare_task(
         self,
@@ -123,7 +133,7 @@ class AssistantService:
             proposal_json="{}",
             applied_version_id=None,
             created_at=utc_now(),
-            config_generation=self.config_generation(),
+            config_generation=self._config_snapshot()[1],
         )
         return self.store.create_assistant_task(task)
 
@@ -140,17 +150,17 @@ class AssistantService:
             {"role": "system", "content": self.planner_prompt},
             {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
         ]
-        trace: list[dict[str, Any]] = []
-        request_count = 0
+        raw_trace = json.loads(task.trace_json) if task.trace_json else []
+        trace: list[dict[str, Any]] = raw_trace if isinstance(raw_trace, list) else []
+        request_count = task.request_count
         plan_finished = False
-        client: ModelClient | None = None
         try:
-            self._assert_config(task)
-            client = self.model_factory()
-            for step in range(1, 4):
+            for _ in range(1, 4):
                 if request_count >= self.settings.max_model_requests:
-                    break
-                request_count = self._begin_request(task, request_count + 1, trace)
+                    raise ValidationError("模型请求预算已用尽，未生成候选")
+                step = _next_trace_step(trace)
+                request_count, client = self._begin_request(task, trace)
+                task = replace(task, request_count=request_count)
                 plan = client.complete_json(messages=messages, schema_name="plan_step")
                 action = str(plan.get("action", ""))
                 if action == "finish":
@@ -201,7 +211,8 @@ class AssistantService:
                     ),
                 },
             ]
-            request_count = self._begin_request(task, request_count + 1, trace)
+            request_count, client = self._begin_request(task, trace)
+            task = replace(task, request_count=request_count)
             proposal = client.complete_json(
                 messages=generation_messages, schema_name="test_proposal"
             )
@@ -221,7 +232,7 @@ class AssistantService:
             category = getattr(exc, "category", "validation")
             trace.append(
                 {
-                    "step": len(trace) + 1,
+                    "step": _next_trace_step(trace),
                     "type": "error",
                     "category": category,
                     "message": str(exc)[:1000],
@@ -237,19 +248,37 @@ class AssistantService:
             self.store.finish_assistant_task(failed)
             raise
 
-    def _assert_config(self, task: AssistantTask) -> None:
-        if self.config_generation() != task.config_generation:
-            raise ConfigChanged("模型配置已更改或删除；本次任务已停止，请重新准备并确认范围")
-
     def _begin_request(
-        self, task: AssistantTask, next_count: int, trace: list[dict[str, Any]]
-    ) -> int:
-        self._assert_config(task)
-        if not self.store.record_assistant_request(
-            task.id, next_count, json.dumps(trace, ensure_ascii=False)
-        ):
-            raise AssistantCancelled("任务已取消或不再处于运行状态；未发送下一次模型请求")
-        return next_count
+        self, task: AssistantTask, trace: list[dict[str, Any]]
+    ) -> tuple[int, ModelClient]:
+        """Build the client from a snapshot, then win one atomic send permit.
+
+        The conditional budget increment inside ``authorize_assistant_request``
+        is the linearization point with cancel and config changes.  If a new
+        config or a cancellation commits before that point, no call is sent; if
+        the permit wins, the client was already built from the same generation.
+        """
+        config, generation = self._config_snapshot()
+        client = self.model_factory(config)
+        authorization = self.store.authorize_assistant_request(
+            task.id,
+            expected_generation=generation,
+            trace_json=json.dumps(trace, ensure_ascii=False),
+            max_requests=self.settings.max_model_requests,
+        )
+        if not authorization.allowed:
+            if authorization.reason == "config_changed":
+                raise ConfigChanged(
+                    "模型配置已更改或删除；本次请求未发送，任务已停止"
+                )
+            if authorization.reason == "budget":
+                raise ValidationError("模型请求预算已用尽，未发出下一次请求")
+            if authorization.reason == "not_found":
+                raise ValidationError("助手任务不存在")
+            raise AssistantCancelled(
+                "任务已取消或不再处于运行状态；未发送下一次模型请求"
+            )
+        return authorization.request_count, client
 
     def cancel_task(self, task_id: str) -> bool:
         return self.store.cancel_assistant_task(task_id)

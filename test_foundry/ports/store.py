@@ -4,6 +4,7 @@ from typing import Protocol
 
 from test_foundry.domain.records import (
     AIConfig,
+    AssistantRequestAuthorization,
     AssistantTask,
     BehaviorNode,
     Project,
@@ -78,9 +79,16 @@ class Store(Protocol):
 
     def claim_assistant_task(self, task_id: str) -> tuple[AssistantTask | None, bool]: ...
 
-    def record_assistant_request(
-        self, task_id: str, request_count: int, trace_json: str
-    ) -> bool: ...
+    def authorize_assistant_request(
+        self,
+        task_id: str,
+        *,
+        expected_generation: str,
+        trace_json: str,
+        max_requests: int,
+    ) -> AssistantRequestAuthorization: ...
+
+    def get_ai_config_snapshot(self) -> tuple[AIConfig | None, str]: ...
 
     def cancel_assistant_task(self, task_id: str) -> bool: ...
 

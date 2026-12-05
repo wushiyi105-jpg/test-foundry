@@ -316,7 +316,7 @@ def test_assistant_scope_run_and_apply(web_env):
             json.loads(json.dumps(PROPOSAL)),
         ]
     )
-    app.state.assistant.model_factory = lambda: model
+    app.state.assistant.model_factory = lambda _config: model
     response = client.post(
         "/app/assistant/tasks",
         data={"project_id": project_id, "behavior_id": behavior_id, "target_case_id": ""},

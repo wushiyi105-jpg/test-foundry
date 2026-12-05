@@ -24,7 +24,10 @@ class LocalPytestRunner:
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
-        self.command = "python -m pytest tests -q -s --maxfail=5"
+        self.command = (
+            "python -m pytest tests/test_regression.py::<target> -q -s --maxfail=5 "
+            "-p no:cacheprovider -p test_foundry.adapters.junit_plugin"
+        )
 
     def run(
         self,
@@ -60,6 +63,8 @@ class LocalPytestRunner:
                 "LANG": "C.UTF-8",
                 "TEMP": str(root),
                 "TMP": str(root),
+                "TF_JUNIT_PATH": str(junit_path),
+                "TF_JUNIT_LIMIT": str(self.settings.max_output_bytes),
             }
             if "SYSTEMROOT" in os.environ:
                 env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
@@ -77,7 +82,8 @@ class LocalPytestRunner:
                 "--maxfail=5",
                 "-p",
                 "no:cacheprovider",
-                f"--junitxml={junit_path}",
+                "-p",
+                "test_foundry.adapters.junit_plugin",
             ]
             process = subprocess.Popen(
                 command,
@@ -92,6 +98,7 @@ class LocalPytestRunner:
                     else 0
                 ),
             )
+            job = _WindowsJob(process)
             stdout_capture = _Capture(self.settings.max_output_bytes)
             stderr_capture = _Capture(self.settings.max_output_bytes)
             readers = [
@@ -105,24 +112,40 @@ class LocalPytestRunner:
             for thread in readers:
                 thread.start()
             timed_out = False
+            tree_terminated = False
+            tree_incomplete = False
             try:
                 process.wait(timeout=self.settings.run_timeout_seconds)
             except subprocess.TimeoutExpired:
                 timed_out = True
-                _kill_tree(process)
+                tree_terminated = _kill_tree(process, job)
                 with contextlib.suppress(subprocess.TimeoutExpired):
                     process.wait(timeout=5)
             for thread in readers:
-                thread.join(timeout=KILL_GRACE_SECONDS)
-            _close_pipes(process)
+                thread.join(timeout=1)
+            if any(thread.is_alive() for thread in readers):
+                # A descendant inherited stdout/stderr after pytest exited.
+                # Kill the remaining process tree, then force the pipes closed.
+                if not tree_terminated:
+                    tree_terminated = _kill_tree(process, job)
+                for thread in readers:
+                    thread.join(timeout=2)
+                if any(thread.is_alive() for thread in readers):
+                    _abort_pipes(process)
+                    for thread in readers:
+                        thread.join(timeout=1)
+                tree_incomplete = any(thread.is_alive() for thread in readers)
+            else:
+                _close_pipes(process)
             if process.returncode is None:
-                _kill_tree(process)
+                tree_terminated = _kill_tree(process, job) or tree_terminated
                 with contextlib.suppress(subprocess.TimeoutExpired):
                     process.wait(timeout=3)
             exit_code = 124 if timed_out else int(process.returncode or 0)
             junit_xml, junit_truncated = _read_limited(
                 junit_path, self.settings.max_output_bytes
             )
+            junit_truncated = junit_truncated or Path(str(junit_path) + ".truncated").exists()
             duration_ms = int((time.monotonic() - started) * 1000)
             stderr = stderr_capture.text()
             if timed_out:
@@ -130,6 +153,13 @@ class LocalPytestRunner:
                     stderr
                     + f"\n执行超过 {self.settings.run_timeout_seconds}s，已终止进程树。"
                 )[: self.settings.max_output_bytes]
+            if tree_terminated and not timed_out:
+                note = "\n执行结束后发现仍存活的子进程，已终止进程树。"
+                stderr = (stderr + note)[: self.settings.max_output_bytes]
+            if tree_incomplete:
+                note = "\n子进程清理未能完全确认；已强制关闭采集管道，未形成可信结论。"
+                stderr = (stderr + note)[: self.settings.max_output_bytes]
+            job.close()
             return ExecutionResult(
                 exit_code=exit_code,
                 duration_ms=duration_ms,
@@ -140,6 +170,8 @@ class LocalPytestRunner:
                 stdout_truncated=stdout_capture.truncated,
                 stderr_truncated=stderr_capture.truncated,
                 junit_truncated=junit_truncated,
+                process_tree_terminated=tree_terminated,
+                process_tree_incomplete=tree_incomplete,
             )
 
 
@@ -188,26 +220,33 @@ def _read_limited(path: Path, limit: int) -> tuple[str, bool]:
     return raw.decode("utf-8", errors="replace"), False
 
 
-def _kill_tree(process: subprocess.Popen[bytes]) -> None:
-    if process.poll() is not None:
-        return
+def _kill_tree(process: subprocess.Popen[bytes], job: _WindowsJob | None = None) -> bool:
+    """Terminate the whole tree even when the direct parent already exited."""
+    if job is not None and job.terminate():
+        return True
     try:
         if os.name == "nt":
-            subprocess.run(
+            result = subprocess.run(
                 ["taskkill", "/F", "/T", "/PID", str(process.pid)],
                 capture_output=True,
                 check=False,
                 timeout=KILL_GRACE_SECONDS,
             )
-        else:
-            killpg = getattr(os, "killpg", None)
-            getpgid = getattr(os, "getpgid", None)
-            sigkill = getattr(signal, "SIGKILL", None)
-            if killpg is not None and getpgid is not None and sigkill is not None:
-                killpg(getpgid(process.pid), sigkill)
-    except (ProcessLookupError, PermissionError, OSError, subprocess.TimeoutExpired):
+            return result.returncode == 0
+        killpg = getattr(os, "killpg", None)
+        sigkill = getattr(signal, "SIGKILL", None)
+        if killpg is not None and sigkill is not None:
+            try:
+                # start_new_session makes the direct child the process-group
+                # leader.  The pgid remains valid while any descendant lives.
+                killpg(process.pid, sigkill)
+            except ProcessLookupError:
+                return True
+            return True
+    except (PermissionError, OSError, subprocess.TimeoutExpired):
         with contextlib.suppress(OSError):
             process.kill()
+    return False
 
 
 def _close_pipes(process: subprocess.Popen[bytes]) -> None:
@@ -215,3 +254,73 @@ def _close_pipes(process: subprocess.Popen[bytes]) -> None:
         if stream is not None:
             with contextlib.suppress(OSError):
                 stream.close()
+
+
+def _abort_pipes(process: subprocess.Popen[bytes]) -> None:
+    """Close pipe descriptors without waiting for a reader thread's lock."""
+    for stream in (process.stdout, process.stderr):
+        if stream is None:
+            continue
+        with contextlib.suppress(OSError, ValueError):
+            os.close(stream.fileno())
+
+
+class _WindowsJob:
+    """Best-effort Job Object so descendants die when pytest exits."""
+
+    def __init__(self, process: subprocess.Popen[bytes]) -> None:
+        self._handle: int | None = None
+        self._kernel32: object | None = None
+        if os.name != "nt":
+            return
+        try:
+            import ctypes
+
+            win_dll = getattr(ctypes, "WinDLL")  # noqa: B009
+            kernel32 = win_dll("kernel32", use_last_error=True)
+            kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+            kernel32.CreateJobObjectW.restype = ctypes.c_void_p
+            kernel32.SetInformationJobObject.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_int,
+                ctypes.c_void_p,
+                ctypes.c_uint,
+            ]
+            kernel32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+            kernel32.TerminateJobObject.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+            kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+            handle = kernel32.CreateJobObjectW(None, None)
+            if not handle:
+                return
+            # JOBOBJECT_EXTENDED_LIMIT_INFORMATION; LimitFlags lives at byte 16
+            # (two LARGE_INTEGER fields before it).
+            info = ctypes.create_string_buffer(144)
+            ctypes.c_uint32.from_buffer(info, 16).value = 0x00002000
+            if not kernel32.SetInformationJobObject(handle, 9, info, len(info)):
+                kernel32.CloseHandle(handle)
+                return
+            process_handle = ctypes.c_void_p(int(process._handle))  # type: ignore[attr-defined]
+            if not kernel32.AssignProcessToJobObject(handle, process_handle):
+                kernel32.CloseHandle(handle)
+                return
+            self._handle = int(handle)
+            self._kernel32 = kernel32
+        except (AttributeError, OSError, TypeError, ValueError):
+            self._handle = None
+            self._kernel32 = None
+
+    def terminate(self) -> bool:
+        if self._handle is None or self._kernel32 is None:
+            return False
+        try:
+            self._kernel32.TerminateJobObject(self._handle, 1)  # type: ignore[attr-defined]
+            return True
+        except (AttributeError, OSError):
+            return False
+
+    def close(self) -> None:
+        if self._handle is not None and self._kernel32 is not None:
+            with contextlib.suppress(AttributeError, OSError):
+                self._kernel32.CloseHandle(self._handle)  # type: ignore[attr-defined]
+        self._handle = None
+        self._kernel32 = None

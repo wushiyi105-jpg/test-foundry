@@ -5,6 +5,8 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
+
 from test_foundry.adapters.pytest_runner import LocalPytestRunner
 from test_foundry.domain.quality import (
     RUN_ERROR,
@@ -118,6 +120,107 @@ def test_runner_truncated_junit_is_flagged(tmp_path: Path):
         target_nodes=tuple(f"test_{index}" for index in range(80)),
     )
     assert result.junit_truncated is True
+    assert len(result.junit_xml.encode("utf-8")) <= 700
+
+
+def test_runner_value_error_with_assert_word_is_not_reproduced(tmp_path: Path):
+    settings = make_settings(tmp_path, timeout=20)
+    result = LocalPytestRunner(settings).run(
+        files=(),
+        test_content=(
+            "def test_value():\n"
+            "    raise ValueError('assert failed')\n"
+        ),
+        fixture_content="",
+        target_name="test_value",
+        target_nodes=("test_value",),
+    )
+    assert result.exit_code != 0
+    assert (
+        classify_run("red", result.exit_code, parse_junit(result.junit_xml), ("test_value",))
+        == "unverified"
+    )
+
+
+def test_runner_real_assertion_error_is_reproduced(tmp_path: Path):
+    settings = make_settings(tmp_path, timeout=20)
+    result = LocalPytestRunner(settings).run(
+        files=(),
+        test_content=(
+            "def test_assertion():\n"
+            "    assert 300 == 0, 'boundary mismatch'\n"
+        ),
+        fixture_content="",
+        target_name="test_assertion",
+        target_nodes=("test_assertion",),
+    )
+    assert result.exit_code != 0
+    assert (
+        classify_run("red", result.exit_code, parse_junit(result.junit_xml), ("test_assertion",))
+        == RUN_REPRODUCED
+    )
+
+
+def test_runner_fixture_error_is_error(tmp_path: Path):
+    settings = make_settings(tmp_path, timeout=20)
+    result = LocalPytestRunner(settings).run(
+        files=(),
+        test_content=(
+            "def test_needs_fixture(broken_fixture):\n"
+            "    assert True\n"
+        ),
+        fixture_content=(
+            "import pytest\n"
+            "@pytest.fixture\n"
+            "def broken_fixture():\n"
+            "    raise RuntimeError('fixture boom')\n"
+        ),
+        target_name="test_needs_fixture",
+        target_nodes=("test_needs_fixture",),
+    )
+    parsed = parse_junit(result.junit_xml)
+    assert parsed.errors == 1
+    assert (
+        classify_run("red", result.exit_code, parsed, ("test_needs_fixture",))
+        == RUN_ERROR
+    )
+
+
+def test_runner_target_mismatch_is_unverified(tmp_path: Path):
+    settings = make_settings(tmp_path, timeout=20)
+    result = LocalPytestRunner(settings).run(
+        files=(),
+        test_content="def test_actual():\n    assert True\n",
+        fixture_content="",
+        target_name="test_missing",
+        target_nodes=("test_missing",),
+    )
+    parsed = parse_junit(result.junit_xml)
+    assert classify_run("red", result.exit_code, parsed, ("test_missing",)) == "unverified"
+
+
+def test_runner_kills_descendant_that_holds_pipes_after_parent_exit(tmp_path: Path):
+    if os.name == "nt":
+        pytest.skip("POSIX process-group assertion")
+    settings = make_settings(tmp_path, timeout=8)
+    test = (
+        "import subprocess, sys\n"
+        "def test_orphan():\n"
+        "    subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+        "    assert True\n"
+    )
+    started = time.monotonic()
+    result = LocalPytestRunner(settings).run(
+        files=(),
+        test_content=test,
+        fixture_content="",
+        target_name="test_orphan",
+        target_nodes=("test_orphan",),
+    )
+    elapsed = time.monotonic() - started
+    assert result.exit_code == 0
+    assert result.process_tree_terminated is True
+    assert elapsed < 6.0
 
 
 def test_timeout_kills_descendant_process(tmp_path: Path):

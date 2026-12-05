@@ -170,5 +170,62 @@ def test_failure_without_assertion_evidence_is_unverified():
     assert classify_run("red", 1, parsed, ("test_target",)) == RUN_UNVERIFIED
 
 
+def test_non_assertion_exception_containing_assert_word_is_unverified():
+    parsed = ParsedJUnit(
+        (
+            RunCase(
+                "tests.test_regression::test_target",
+                "failed",
+                "ValueError: assert failed",
+                "ValueError",
+                "E   ValueError: assert failed",
+            ),
+        ),
+        1,
+        1,
+        0,
+        0,
+    )
+    assert classify_run("red", 1, parsed, ("test_target",)) == RUN_UNVERIFIED
+
+
+def test_real_assertion_failure_is_reproduced_from_traceback():
+    parsed = ParsedJUnit(
+        (
+            RunCase(
+                "tests.test_regression::test_target",
+                "failed",
+                "assert 300 == 0",
+                "",
+                ">       assert 300 == 0\nE       assert 300 == 0",
+            ),
+        ),
+        1,
+        1,
+        0,
+        0,
+    )
+    assert classify_run("red", 1, parsed, ("test_target",)) == RUN_REPRODUCED
+
+
+def test_explicit_assertion_error_is_reproduced_from_type():
+    parsed = ParsedJUnit(
+        (
+            RunCase(
+                "tests.test_regression::test_target",
+                "failed",
+                "AssertionError: assert failed",
+                "AssertionError",
+                "E   AssertionError: assert failed",
+            ),
+        ),
+        1,
+        1,
+        0,
+        0,
+    )
+    assert classify_run("red", 1, parsed, ("test_target",)) == RUN_REPRODUCED
+
+
 def test_empty_junit_is_not_a_conclusion():
     assert classify_run("red", 1, ParsedJUnit((), 0, 0, 0, 0), ("test_target",)) == RUN_UNVERIFIED

@@ -76,6 +76,8 @@ class RunCase:
     nodeid: str
     status: str
     message: str
+    failure_type: str = ""
+    failure_text: str = ""
 
 
 @dataclass(frozen=True)
@@ -115,6 +117,14 @@ class AssistantTask:
     applied_version_id: str | None
     created_at: str
     config_generation: str = "none"
+
+
+@dataclass(frozen=True)
+class AssistantRequestAuthorization:
+    allowed: bool
+    reason: str
+    request_count: int
+    config_generation: str
 
 
 @dataclass(frozen=True)

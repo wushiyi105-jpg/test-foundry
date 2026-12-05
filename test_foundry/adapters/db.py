@@ -13,17 +13,25 @@ from sqlalchemy import (
     UniqueConstraint,
     create_engine,
     delete,
+    insert,
+    literal,
     select,
     update,
 )
 from sqlalchemy.engine import Engine
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from test_foundry.domain.quality import RUN_INTERRUPTED, RUN_STALE, ValidationError
+from test_foundry.domain.quality import (
+    RUN_INTERRUPTED,
+    RUN_STALE,
+    ValidationError,
+    ai_config_generation,
+)
 from test_foundry.domain.records import (
     AIConfig,
+    AssistantRequestAuthorization,
     AssistantTask,
     BehaviorNode,
     Project,
@@ -209,6 +217,39 @@ class Database:
         finally:
             session.close()
 
+    @contextmanager
+    def immediate_session(self) -> Iterator[Session]:
+        """Start a SQLite write transaction before reading mutable state.
+
+        A deferred transaction can read a current version and only later try to
+        write, leaving a gap in which another connection commits a new version.
+        ``BEGIN IMMEDIATE`` takes the write lock at the start, so validation and
+        the dependent insert share one serialization point.  SQLite is the
+        supported local store; other dialects fall back to a normal session.
+        """
+        if self.engine.dialect.name != "sqlite":
+            with self.session() as session:
+                yield session
+            return
+        connection = self.engine.connect()
+        active: Session | None = None
+        try:
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+            active = self.session_factory(bind=connection)
+            yield active
+            active.flush()
+            active.commit()
+            connection.commit()
+        except Exception:
+            if active is not None:
+                active.rollback()
+            connection.rollback()
+            raise
+        finally:
+            if active is not None:
+                active.close()
+            connection.close()
+
 
 class SQLAlchemyStore:
     def __init__(self, database: Database) -> None:
@@ -344,7 +385,7 @@ class SQLAlchemyStore:
 
     def save_version(self, case_id: str, expected_version: int, version: TestVersion) -> TestCase:
         try:
-            with self.db.session() as session:
+            with self.db.immediate_session() as session:
                 row = session.get(TestCaseRow, case_id)
                 if row is None:
                     raise ValidationError("test case not found")
@@ -424,21 +465,83 @@ class SQLAlchemyStore:
         expected_revision_digest: str | None = None,
     ) -> tuple[ValidationRun, bool]:
         try:
-            with self.db.session() as session:
-                if expected_case_version is not None:
-                    case = session.get(TestCaseRow, run.case_id)
-                    if case is None or case.current_version != expected_case_version:
-                        raise ValidationError("测试版本已更新；请刷新页面并重新确认执行对象")
-                if expected_test_sha256 is not None:
-                    version = session.get(TestVersionRow, run.version_id)
-                    if version is None or version.test_sha256 != expected_test_sha256:
-                        raise ValidationError("测试内容已变化；请重新确认执行对象")
-                if expected_revision_digest is not None:
-                    revision = session.get(SourceRevisionRow, run.revision_id)
-                    if revision is None or revision.digest != expected_revision_digest:
-                        raise ValidationError("源码快照已变化；请重新确认执行对象")
-                session.add(_run_row(run))
-                session.flush()
+            with self.db.immediate_session() as session:
+                has_expectations = any(
+                    item is not None
+                    for item in (
+                        expected_case_version,
+                        expected_test_sha256,
+                        expected_revision_digest,
+                    )
+                )
+                if has_expectations:
+                    conditions = [
+                        TestCaseRow.id == run.case_id,
+                        TestCaseRow.project_id == run.project_id,
+                        TestVersionRow.id == run.version_id,
+                        TestVersionRow.case_id == TestCaseRow.id,
+                        SourceRevisionRow.id == run.revision_id,
+                        SourceRevisionRow.project_id == TestCaseRow.project_id,
+                    ]
+                    if expected_case_version is not None:
+                        conditions.append(TestCaseRow.current_version == expected_case_version)
+                    if expected_test_sha256 is not None:
+                        conditions.append(TestVersionRow.test_sha256 == expected_test_sha256)
+                    if expected_revision_digest is not None:
+                        conditions.append(SourceRevisionRow.digest == expected_revision_digest)
+                    columns = [
+                        ValidationRunRow.id,
+                        ValidationRunRow.project_id,
+                        ValidationRunRow.case_id,
+                        ValidationRunRow.version_id,
+                        ValidationRunRow.revision_id,
+                        ValidationRunRow.mode,
+                        ValidationRunRow.status,
+                        ValidationRunRow.command,
+                        ValidationRunRow.exit_code,
+                        ValidationRunRow.duration_ms,
+                        ValidationRunRow.summary,
+                        ValidationRunRow.stdout,
+                        ValidationRunRow.stderr,
+                        ValidationRunRow.junit_xml,
+                        ValidationRunRow.run_key,
+                        ValidationRunRow.targets_json,
+                        ValidationRunRow.created_at,
+                        ValidationRunRow.finished_at,
+                    ]
+                    values = [
+                        literal(run.id),
+                        literal(run.project_id),
+                        literal(run.case_id),
+                        literal(run.version_id),
+                        literal(run.revision_id),
+                        literal(run.mode),
+                        literal(run.status),
+                        literal(run.command),
+                        literal(run.exit_code),
+                        literal(run.duration_ms),
+                        literal(run.summary),
+                        literal(run.stdout),
+                        literal(run.stderr),
+                        literal(run.junit_xml),
+                        literal(run.run_key),
+                        literal(json.dumps(list(run.target_nodeids), ensure_ascii=False)),
+                        literal(run.created_at),
+                        literal(run.finished_at),
+                    ]
+                    result = session.execute(
+                        insert(ValidationRunRow).from_select(
+                            columns,
+                            select(*values).where(*conditions),  # type: ignore[call-overload]
+                        )
+                    )
+                    if int(getattr(result, "rowcount", 0) or 0) != 1:
+                        raise ValidationError(
+                            "测试版本或源码快照已更新；请刷新页面并重新确认执行对象"
+                        )
+                else:
+                    session.add(_run_row(run))
+                    session.flush()
                 for item in run.cases:
                     session.add(
                         RunCaseRow(
@@ -449,6 +552,10 @@ class SQLAlchemyStore:
                         )
                     )
             return run, True
+        except OperationalError as exc:
+            raise ValidationError(
+                "执行对象正在被其他编辑更新；请刷新页面后重新确认"
+            ) from exc
         except IntegrityError:
             existing = self.get_run_by_key(run.run_key)
             if existing is None:
@@ -558,15 +665,67 @@ class SQLAlchemyStore:
             row.status = "running"
             return _assistant(row), True
 
-    def record_assistant_request(self, task_id: str, request_count: int, trace_json: str) -> bool:
-        """Persist an attempted request before it is sent, only while running."""
-        with self.db.session() as session:
+    def get_ai_config_snapshot(self) -> tuple[AIConfig | None, str]:
+        config = self.get_ai_config()
+        return config, ai_config_generation(config)
+
+    def authorize_assistant_request(
+        self,
+        task_id: str,
+        *,
+        expected_generation: str,
+        trace_json: str,
+        max_requests: int,
+    ) -> AssistantRequestAuthorization:
+        """Authorize one send and increment the cumulative budget atomically.
+
+        The conditional UPDATE is the linearization point shared with cancel,
+        delete-config and save-config.  A client may be constructed from the
+        snapshot before this call, but it must not send unless this call wins.
+        """
+        with self.db.immediate_session() as session:
+            task = session.get(AssistantTaskRow, task_id)
+            if task is None:
+                return AssistantRequestAuthorization(False, "not_found", 0, "none")
+            config_row = session.get(AIConfigRow, "default")
+            current_config = None if config_row is None else _ai_config(config_row)
+            current_generation = ai_config_generation(current_config)
+            if task.status != "running":
+                return AssistantRequestAuthorization(
+                    False, "cancelled", task.request_count, current_generation
+                )
+            if (
+                task.config_generation != current_generation
+                or expected_generation != current_generation
+            ):
+                return AssistantRequestAuthorization(
+                    False, "config_changed", task.request_count, current_generation
+                )
+            if task.request_count >= max_requests:
+                return AssistantRequestAuthorization(
+                    False, "budget", task.request_count, current_generation
+                )
+            next_count = task.request_count + 1
             result = session.execute(
                 update(AssistantTaskRow)
-                .where(AssistantTaskRow.id == task_id, AssistantTaskRow.status == "running")
-                .values(request_count=request_count, trace_json=trace_json)
+                .where(
+                    AssistantTaskRow.id == task_id,
+                    AssistantTaskRow.status == "running",
+                    AssistantTaskRow.request_count == task.request_count,
+                    AssistantTaskRow.config_generation == task.config_generation,
+                )
+                .values(
+                    request_count=next_count,
+                    trace_json=trace_json,
+                )
             )
-            return int(getattr(result, "rowcount", 0) or 0) == 1
+            if int(getattr(result, "rowcount", 0) or 0) != 1:
+                return AssistantRequestAuthorization(
+                    False, "state_changed", task.request_count, current_generation
+                )
+            return AssistantRequestAuthorization(
+                True, "ok", next_count, current_generation
+            )
 
     def cancel_assistant_task(self, task_id: str) -> bool:
         with self.db.session() as session:
@@ -722,7 +881,7 @@ class SQLAlchemyStore:
             return None if row is None else _ai_config(row)
 
     def save_ai_config(self, config: AIConfig) -> AIConfig:
-        with self.db.session() as session:
+        with self.db.immediate_session() as session:
             row = session.get(AIConfigRow, "default")
             if row is None:
                 row = AIConfigRow(
@@ -743,7 +902,7 @@ class SQLAlchemyStore:
         return config
 
     def delete_ai_config(self) -> None:
-        with self.db.session() as session:
+        with self.db.immediate_session() as session:
             session.execute(delete(AIConfigRow))
 
     def get_setting(self, key: str) -> str | None:
