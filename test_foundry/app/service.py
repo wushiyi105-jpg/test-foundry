@@ -18,7 +18,6 @@ from test_foundry.domain.quality import (
     RUN_REPRODUCED,
     ValidationError,
     classify_run,
-    clean_slug,
     parse_junit,
     sha256_text,
     summarize_run,
@@ -415,8 +414,10 @@ class FoundryService:
 
 
 def default_test_template(title: str) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "_", clean_slug(title)).strip("_")
-    if not slug or slug[0].isdigit():
+    slug = re.sub(r"[^a-z0-9]+", "_", title.lower()).strip("_")
+    if not slug:
+        slug = "regression"
+    if slug[0].isdigit():
         slug = f"behavior_{slug}"
     return (
         f"def test_{slug}():\n"

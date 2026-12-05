@@ -185,14 +185,14 @@ def main() -> None:
             page.wait_for_url("**/app/runs/*")
             red_url = page.url
             red_id = red_url.rstrip("/").rsplit("/", 1)[-1]
-            assert "已复现" in page.locator("body").inner_text()
+            assert "REPRODUCED" in page.locator("body").inner_text()
             screenshots.append(shot(page, "12-red-run-1280.png"))
 
             page.goto(workspace_with_case, wait_until="networkidle")
             page.get_by_role("button", name="确认对象并运行绿测").click()
             page.wait_for_url("**/app/runs/*")
             green_id = page.url.rstrip("/").rsplit("/", 1)[-1]
-            assert "通过" in page.locator("body").inner_text()
+            assert "PASSED" in page.locator("body").inner_text()
             screenshots.append(shot(page, "13-green-run-1280.png"))
 
             page.goto(f"{base}/app/projects/{project_id}/history?case={case_id}", wait_until="networkidle")

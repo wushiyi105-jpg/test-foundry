@@ -60,7 +60,7 @@ def test_runner_import_error_is_error_not_reproduced(tmp_path: Path):
     settings = make_settings(tmp_path, timeout=10)
     result = LocalPytestRunner(settings).run(
         files=files,
-        test_content="def test_ok():\n    assert True\n",
+        test_content="import broken\n\ndef test_ok():\n    assert True\n",
         fixture_content="",
         target_name="test_ok",
     )

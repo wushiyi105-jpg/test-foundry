@@ -174,7 +174,7 @@ def test_red_green_web_flow_and_export(web_env):
     red_id = red.headers["location"].rsplit("/", 1)[-1]
     detail = client.get(f"/app/runs/{red_id}")
     assert detail.status_code == 200
-    assert "已复现" in detail.text
+    assert "目标断言在缺陷快照上按预期失败" in detail.text
     assert "assert 300 == 0" in detail.text
     junit = client.get(f"/exports/runs/{red_id}/junit.xml")
     assert junit.status_code == 200

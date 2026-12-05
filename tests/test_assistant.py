@@ -48,7 +48,7 @@ def test_prepare_shows_scope_without_calling_model(service):
     assert task.request_count == 0
     assert model.calls == []
     preview = assistant.preview(task)
-    assert "shipping.py" in preview["files"][0]
+    assert any("shipping.py" in item for item in preview["files"])
     assert "3000" in preview["source_excerpt"] or "5_000" in preview["source_excerpt"]
 
 

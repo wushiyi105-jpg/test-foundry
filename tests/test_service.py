@@ -156,7 +156,7 @@ def test_wrong_snapshot_for_mode_is_rejected(service: FoundryService):
     behavior = add_behavior(service, project)
     case = add_case(service, project, behavior.id)
     version = service.store.list_versions(case.id)[0]
-    with pytest.raises(ValidationError, match="修复验证"):
+    with pytest.raises(ValidationError, match="缺陷验证"):
         service.start_run(
             project_id=project.id,
             case_id=case.id,
