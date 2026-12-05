@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}帮助与数据说明{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><div class="eyebrow">Help / limits before promises</div><h1>帮助与边界</h1><p>从导入一对快照开始，到同一测试在缺陷版失败、修复版通过。这里说明失败怎么找回、数据存在哪里，以及哪些结论还没有验证。</p></div>
+</div>
+
+<div class="split" style="margin-top:28px;">
+  <article class="legal">
+    <h2 id="start">怎样开始</h2>
+    <ol>
+      <li>把缺陷版和修复版 Python 项目放在导入根目录下，打开 <a href="/app/projects/new">导入一对快照</a>。</li>
+      <li>在工作台添加行为节点，写清预期和一个真实源码行号。</li>
+      <li>手工编写测试，或在 <a href="/app/assistant">AI 助手</a>里先查看发送范围，再生成候选。</li>
+      <li>应用候选后编辑断言，保存版本；先跑缺陷红测，再跑修复绿测。</li>
+      <li>在运行详情下载 JUnit 与测试文件；在历史页比较版本差异。</li>
+    </ol>
+
+    <h2 id="failures">失败与恢复</h2>
+    <h3>模型未配置、鉴权失败、限流或超时</h3>
+    <p>助手会保留任务和已发送范围，不自动重试，不把你的输入丢掉。检查 <a href="/app/settings/ai">模型接入</a>，或回到工作台手工编辑测试。模型失败不会创建版本。</p>
+    <h3>测试没有复现缺陷</h3>
+    <p>如果红测意外通过，页面标记 <span class="mono">unexpected_pass</span>。先确认断言是否检查了目标值，而不是只检查函数可调用；再检查缺陷快照是否真的选中。</p>
+    <h3>修复版仍失败</h3>
+    <p>状态是 <span class="mono">still_failing</span>。运行详情会列出断言消息与 pytest 输出；也可能是测试写死了缺陷版本的值，需回到编辑区修订。</p>
+    <h3>版本冲突</h3>
+    <p>保存会检查当前版本号。另一个页面先保存后，旧页面提交会被拒绝，不会静默覆盖。刷新工作台，比较差异后重写。</p>
+    <h3>执行超时或输出太大</h3>
+    <p>运行器会在 30 秒后终止子进程，并截断超过 200 KB 的输出。超时不会当作通过或复现；状态为 error。请在本地缩小复现范围。</p>
+
+    <h2 id="data">数据与隐私</h2>
+    <p>单人本机版把项目、源码快照、测试版本、运行记录保存在本机 SQLite；API Key 使用本机密钥加密。没有登录、团队空间或服务器权限隔离。任何能访问端口的人都能读数据，所以只应绑定 <span class="mono">127.0.0.1</span>，不要直接暴露公网。</p>
+    <p>导入只读取 <span class="mono">{{ import_root }}</span> 下的相对路径，跳过隐藏目录、虚拟环境和二进制文件。源码快照入库后不会随着原目录变化而改写。导出项目会包含源码摘要、测试全文和运行摘要，分享前请检查。</p>
+
+    <h2 id="ai">AI 做了什么，没做什么</h2>
+    <p>模型可以判断最可能漏测的行为、解释断言依据、生成 pytest/fixture 候选，并通过已登记工具读取行为、既有测试、契约和源码行段。模型没有数据库、任意 shell、任意文件或直接触发运行的入口。</p>
+    <p>所有模型产物都是候选。应用只创建/修订草稿；运行必须由你在确认对象、快照、命令和限制后发起。没有真实 Key 时仍可手工编辑、运行和导出，但四项模型能力显示为“待接入验证”。</p>
+
+    <h2 id="runner">验证边界</h2>
+    <p>验证器在临时目录中复制选定快照，写入选定测试与 fixture，用固定参数运行 <span class="mono">python -m pytest tests -q --maxfail=5</span>。它有超时、输出上限、清理临时目录和幂等运行键，但普通子进程不是完整安全沙箱，也不隔离网络。只运行你信任的代码。</p>
+
+    <h2 id="author">作者与支持</h2>
+    <p><strong>Dazhao</strong> · GitHub <a href="https://github.com/wushiyi105-jpg">@wushiyi105-jpg</a> · <a href="tel:+8617382987315">17382987315</a>。项目 slug <span class="mono">test-foundry</span>，包名 <span class="mono">test_foundry</span>，MIT 许可。</p>
+    <p class="muted small">当前未验证：真实供应商模型质量/延迟/成本、多人租户与托管并发、真人试用、完整恶意代码隔离。模拟模型通过只证明协议与业务集成，不代表真实模型效果。</p>
+  </article>
+
+  <aside class="help-toc">
+    <div class="kicker">On this page</div>
+    <a href="#start">开始</a><a href="#failures">失败与恢复</a><a href="#data">数据与隐私</a><a href="#ai">AI 边界</a><a href="#runner">验证边界</a><a href="#author">作者</a>
+    <div class="panel dark" style="margin-top:24px;">
+      <div class="eyebrow" style="color:#ff9c86;">Support entry</div>
+      <p style="color:#c4d0c6;font-size:.86rem;margin:8px 0 0;">这是本机单人工具，没有在线工单。遇到数据损坏先备份 SQLite 与数据目录，再在仓库 issue 中附运行 ID 和错误摘要。</p>
+    </div>
+  </aside>
+</div>
+{% endblock %}

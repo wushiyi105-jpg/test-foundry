@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block title %}运行 {{ run.id[:8] }}{% endblock %}
+{% block content %}
+<div class="detail-hero">
+  <div>
+    <div class="eyebrow">{{ run.mode|upper }} validation / {{ project.name }}</div>
+    <h1>{{ '缺陷复现' if run.mode == 'red' else '修复验证' }}</h1>
+    <div class="workspace-meta">
+      <span>RUN {{ run.id[:10] }}</span>
+      <span>{{ run.created_at[:19]|replace('T',' ') }} UTC</span>
+      <span>EXIT {{ run.exit_code if run.exit_code is not none else '—' }}</span>
+      <span>{{ run.duration_ms }} ms</span>
+    </div>
+  </div>
+  <div class="run-big-stamp {{ run|status_tone }}">{{ run.status|upper }}</div>
+</div>
+
+<div class="split" style="margin-top:28px;">
+  <section>
+    <div class="panel">
+      <div class="panel-head"><h2 style="font-size:1.05rem;">执行对象与结论</h2><a class="mono-small" href="/app/projects/{{ project.id }}?case={{ case.id }}&behavior={{ case.behavior_id }}">回到工作台</a></div>
+      <div class="panel-body">
+        <p>{{ run.summary }}</p>
+        <div class="run-contract" style="background:#f2ede1;color:var(--ink);border-color:var(--line);">
+          <div><b>project</b> {{ project.name }}</div>
+          <div><b>test</b> {{ case.name }} / v{{ version.version }} / {{ version.test_sha256 }}</div>
+          <div><b>snapshot</b> {{ revision.label }} / {{ revision.digest }}</div>
+          <div><b>command</b> {{ run.command }}</div>
+          <div><b>limits</b> 30s · 200 KB output · fixed args</div>
+          <div><b>run key</b> {{ run.run_key }}</div>
+        </div>
+        <div class="actions" style="margin-top:18px;">
+          <a class="button secondary" href="/exports/runs/{{ run.id }}/junit.xml">下载 JUnit XML</a>
+          <a class="button secondary" href="/exports/cases/{{ case.id }}/test.py?version={{ version.version }}">下载测试文件</a>
+          {% if version.fixture_content %}<a class="button secondary" href="/exports/cases/{{ case.id }}/conftest.py?version={{ version.version }}">下载 fixture</a>{% endif %}
+        </div>
+      </div>
+    </div>
+
+    <div class="panel" style="margin-top:22px;">
+      <div class="panel-head"><h2 style="font-size:1.05rem;">断言明细</h2><span class="mono-small">{{ run.cases|length }} cases</span></div>
+      <div class="panel-body" style="padding:0 18px;">
+        {% for item in run.cases %}
+        <div style="padding:14px 0;border-bottom:1px solid var(--line);">
+          <div style="display:flex;justify-content:space-between;gap:12px;"><strong class="mono" style="font-size:.78rem;">{{ item.nodeid }}</strong><span class="status {{ item.status|status_tone }}">{{ item.status }}</span></div>
+          {% if item.message %}<pre style="margin-top:8px;color:var(--fail);background:var(--fail-soft);padding:10px;">{{ item.message }}</pre>{% endif %}
+        </div>
+        {% else %}
+        <p class="muted" style="padding:18px 0;">没有 JUnit 用例记录。若状态为 error，请查看下方 stderr。</p>
+        {% endfor %}
+      </div>
+    </div>
+
+    <div class="panel" style="margin-top:22px;">
+      <div class="panel-head"><h2 style="font-size:1.05rem;">实际 pytest 输出</h2><span class="mono-small">stdout</span></div>
+      <pre class="console">{{ run.stdout or '（无 stdout）' }}</pre>
+      {% if run.stderr %}
+      <div class="panel-head" style="border-top:1px solid var(--line);"><h2 style="font-size:1.05rem;">stderr</h2><span class="mono-small">truncated at 200 KB</span></div>
+      <pre class="console"><span class="err">{{ run.stderr }}</span></pre>
+      {% endif %}
+    </div>
+  </section>
+
+  <aside>
+    <div class="panel dark">
+      <div class="eyebrow" style="color:#ff9c86;">Re-run contract</div>
+      <h3 style="color:#f2f6f0;margin:8px 0 12px;">为什么这次结果可信</h3>
+      <p style="color:#bdc9bf;font-size:.88rem;">运行记录绑定了测试版本、源码快照、命令与幂等键。重复提交同一个键会返回原记录，不会重复执行。修改测试或换源码会形成新版本/新摘要，需重新确认。</p>
+    </div>
+    <div class="panel" style="margin-top:18px;">
+      <div class="kicker">Assertion source</div>
+      <p style="margin-top:8px;">{{ assert_lines or '测试没有显式 assert；请检查是否只依赖异常。' }}</p>
+      <div class="mono-small">behavior: {{ case.behavior_id[:12] }}</div>
+    </div>
+  </aside>
+</div>
+{% endblock %}

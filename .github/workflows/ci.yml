@@ -1,0 +1,101 @@
+name: CI
+
+on:
+  push:
+    branches: [codex/initial-build, main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --locked --extra dev
+      - run: uv run ruff check .
+      - run: uv run mypy test_foundry
+      - name: Empty database migration
+        env:
+          TEST_FOUNDRY_DATABASE_URL: sqlite:///migration-ci.db
+        run: uv run alembic upgrade head
+      - name: Pytest with JUnit
+        run: uv run pytest -q --junitxml=artifacts/junit-${{ matrix.python-version }}.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: junit-${{ matrix.python-version }}
+          path: artifacts/junit-${{ matrix.python-version }}.xml
+          if-no-files-found: warn
+
+  wheel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --locked --extra dev
+      - run: uv build --wheel --out-dir dist
+      - name: Install wheel outside source
+        run: |
+          uv venv .wheel-venv
+          uv pip install --python .wheel-venv/bin/python dist/*.whl
+      - name: Entry point and packaged resources
+        working-directory: /tmp
+        run: |
+          /home/runner/work/test-foundry/test-foundry/.wheel-venv/bin/test-foundry --help
+          /home/runner/work/test-foundry/test-foundry/.wheel-venv/bin/python -m test_foundry --help
+          /home/runner/work/test-foundry/test-foundry/.wheel-venv/bin/python /home/runner/work/test-foundry/test-foundry/scripts/wheel_check.py
+
+  ui-evidence:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --locked --extra dev
+      - name: Install Chromium
+        run: uv run playwright install --with-deps chromium
+      - name: Run browser evidence flow
+        env:
+          GITHUB_SHA: ${{ github.sha }}
+        run: uv run python scripts/ui_evidence.py
+      - name: Package UI evidence
+        if: always()
+        working-directory: artifacts/ui-evidence
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile, ZIP_DEFLATED
+          root = Path(".")
+          with ZipFile("test-foundry-0.1.0-ui-evidence.zip", "w", ZIP_DEFLATED) as archive:
+              for path in sorted(root.rglob("*")):
+                  if path.is_file() and path.name != "test-foundry-0.1.0-ui-evidence.zip":
+                      archive.write(path, path.as_posix())
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-foundry-ui-evidence
+          path: artifacts/ui-evidence
+          if-no-files-found: warn

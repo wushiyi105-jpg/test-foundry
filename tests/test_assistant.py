@@ -1,0 +1,267 @@
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from test_foundry.app.assistant import AssistantService
+from test_foundry.domain.quality import ValidationError
+from test_foundry.ports.services import ModelClient
+from tests.conftest import (
+    PROPOSAL,
+    BranchModel,
+    ScriptedModel,
+    add_behavior,
+    add_case,
+    make_project,
+)
+
+
+def make_assistant(service, model: ModelClient) -> AssistantService:
+    return AssistantService(
+        store=service.store,
+        settings=service.settings,
+        model_factory=lambda: model,
+    )
+
+
+def plan_tool(tool: str, arguments: dict | None = None) -> dict:
+    return {
+        "action": "tool",
+        "tool": tool,
+        "arguments": arguments or {},
+        "reason": f"read {tool}",
+    }
+
+
+def test_prepare_shows_scope_without_calling_model(service):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    model = ScriptedModel([])
+    assistant = make_assistant(service, model)
+    task = assistant.prepare_task(
+        project_id=project.id,
+        behavior_id=behavior.id,
+        revision_id=project.defect_revision_id,
+    )
+    assert task.status == "prepared"
+    assert task.request_count == 0
+    assert model.calls == []
+    preview = assistant.preview(task)
+    assert "shipping.py" in preview["files"][0]
+    assert "3000" in preview["source_excerpt"] or "5_000" in preview["source_excerpt"]
+
+
+def test_full_plan_trace_generates_candidate_and_applies(service):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    model = ScriptedModel(
+        [
+            plan_tool("read_behavior"),
+            plan_tool("search_existing_tests"),
+            {"action": "finish", "reason": "evidence sufficient"},
+            json.loads(json.dumps(PROPOSAL)),
+        ]
+    )
+    assistant = make_assistant(service, model)
+    task = assistant.prepare_task(
+        project_id=project.id,
+        behavior_id=behavior.id,
+        revision_id=project.defect_revision_id,
+    )
+    completed = assistant.execute_task(task.id)
+    assert completed.status == "completed"
+    assert completed.request_count == 4
+    trace = json.loads(completed.trace_json)
+    assert [item["type"] for item in trace] == ["tool", "tool", "finish"]
+    assert trace[0]["tool"] == "read_behavior"
+    proposal = json.loads(completed.proposal_json)
+    assert proposal["judgment"]["refs"]
+    assert "assert" in proposal["generated"]["test_content"]
+
+    version_id, action = assistant.apply_task(task.id, service)
+    assert action == "draft_new"
+    version = service.store.get_version(version_id)
+    assert version is not None
+    case = service.store.get_case(version.case_id)
+    assert case is not None
+    assert case.current_version == 1
+    same_version, same_action = assistant.apply_task(task.id, service)
+    assert (same_version, same_action) == (version_id, "already_applied")
+
+
+def test_tool_result_changes_next_tool(service):
+    project_empty = make_project(service)
+    behavior_empty = add_behavior(service, project_empty)
+    model_empty = BranchModel()
+    assistant_empty = make_assistant(service, model_empty)
+    task_empty = assistant_empty.prepare_task(
+        project_id=project_empty.id,
+        behavior_id=behavior_empty.id,
+        revision_id=project_empty.defect_revision_id,
+    )
+    done_empty = assistant_empty.execute_task(task_empty.id)
+    trace_empty = json.loads(done_empty.trace_json)
+    assert trace_empty[1]["tool"] == "read_source_span"
+
+    project_existing = make_project(service)
+    behavior_existing = add_behavior(service, project_existing)
+    add_case(service, project_existing, behavior_existing.id)
+    model_existing = BranchModel()
+    assistant_existing = make_assistant(service, model_existing)
+    task_existing = assistant_existing.prepare_task(
+        project_id=project_existing.id,
+        behavior_id=behavior_existing.id,
+        revision_id=project_existing.defect_revision_id,
+    )
+    done_existing = assistant_existing.execute_task(task_existing.id)
+    trace_existing = json.loads(done_existing.trace_json)
+    assert trace_existing[1]["tool"] == "read_contract"
+    assert trace_existing[1]["tool"] != trace_empty[1]["tool"]
+
+
+def test_unregistered_tool_is_rejected_and_task_stays_error(service):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    model = ScriptedModel(
+        [{"action": "tool", "tool": "run_shell", "arguments": {"cmd": "rm -rf /"}, "reason": "bad"}]
+    )
+    assistant = make_assistant(service, model)
+    task = assistant.prepare_task(
+        project_id=project.id,
+        behavior_id=behavior.id,
+        revision_id=project.defect_revision_id,
+    )
+    with pytest.raises(ValidationError, match="未登记"):
+        assistant.execute_task(task.id)
+    assert service.store.get_assistant_task(task.id).status == "error"
+
+
+def test_invalid_reference_rejects_candidate(service):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    bad = json.loads(json.dumps(PROPOSAL))
+    bad["explanation"]["refs"] = ["src/demo_shop/shipping.py:999-1000"]
+    model = ScriptedModel([{"action": "finish", "reason": "done"}, bad])
+    assistant = make_assistant(service, model)
+    task = assistant.prepare_task(
+        project_id=project.id,
+        behavior_id=behavior.id,
+        revision_id=project.defect_revision_id,
+    )
+    with pytest.raises(ValidationError, match="无效行段"):
+        assistant.execute_task(task.id)
+    assert service.store.get_assistant_task(task.id).status == "error"
+
+
+def test_missing_refs_rejects_candidate(service):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    bad = json.loads(json.dumps(PROPOSAL))
+    bad["judgment"]["findings"][0]["refs"] = []
+    model = ScriptedModel([{"action": "finish", "reason": "done"}, bad])
+    assistant = make_assistant(service, model)
+    task = assistant.prepare_task(
+        project_id=project.id,
+        behavior_id=behavior.id,
+        revision_id=project.defect_revision_id,
+    )
+    with pytest.raises(ValidationError, match="非空来源"):
+        assistant.execute_task(task.id)
+
+
+def test_planner_must_finish_within_budget(service):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    model = ScriptedModel(
+        [
+            plan_tool("read_behavior"),
+            plan_tool("search_existing_tests"),
+            plan_tool("read_contract"),
+        ]
+    )
+    assistant = make_assistant(service, model)
+    task = assistant.prepare_task(
+        project_id=project.id,
+        behavior_id=behavior.id,
+        revision_id=project.defect_revision_id,
+    )
+    with pytest.raises(ValidationError, match="步数预算"):
+        assistant.execute_task(task.id)
+    assert service.store.get_assistant_task(task.id).status == "error"
+
+
+def test_apply_revises_existing_case_and_checks_version(service):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    case = add_case(service, project, behavior.id)
+    model = ScriptedModel(
+        [
+            {"action": "finish", "reason": "done"},
+            json.loads(json.dumps(PROPOSAL)),
+        ]
+    )
+    assistant = make_assistant(service, model)
+    task = assistant.prepare_task(
+        project_id=project.id,
+        behavior_id=behavior.id,
+        revision_id=project.defect_revision_id,
+        target_case_id=case.id,
+    )
+    assistant.execute_task(task.id)
+    version_id, action = assistant.apply_task(task.id, service)
+    assert action == "revise_existing"
+    assert service.store.get_case(case.id).current_version == 2
+    assert service.store.get_version(version_id).version == 2
+
+
+def test_apply_rejects_stale_target_version(service):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    case = add_case(service, project, behavior.id)
+    model = ScriptedModel(
+        [
+            {"action": "finish", "reason": "done"},
+            json.loads(json.dumps(PROPOSAL)),
+        ]
+    )
+    assistant = make_assistant(service, model)
+    task = assistant.prepare_task(
+        project_id=project.id,
+        behavior_id=behavior.id,
+        revision_id=project.defect_revision_id,
+        target_case_id=case.id,
+    )
+    assistant.execute_task(task.id)
+    service.save_version(
+        case_id=case.id,
+        expected_version=1,
+        content=PROPOSAL["generated"]["test_content"] + "# concurrent\n",
+        fixture_content=PROPOSAL["generated"]["fixture_content"],
+        repro_steps="pytest",
+        note="someone else",
+    )
+    with pytest.raises(ValidationError, match="已更新"):
+        assistant.apply_task(task.id, service)
+    assert service.store.get_case(case.id).current_version == 2
+
+
+def test_read_source_span_rejects_out_of_scope_path(service):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    model = ScriptedModel(
+        [
+            plan_tool(
+                "read_source_span",
+                {"path": "src/secret.py", "start": 1, "end": 5},
+            )
+        ]
+    )
+    assistant = make_assistant(service, model)
+    task = assistant.prepare_task(
+        project_id=project.id,
+        behavior_id=behavior.id,
+        revision_id=project.defect_revision_id,
+    )
+    with pytest.raises(ValidationError, match="未授权文件"):
+        assistant.execute_task(task.id)

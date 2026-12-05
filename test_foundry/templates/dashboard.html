@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block title %}工件台{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <div class="eyebrow">Foundry floor / {{ projects|length }} projects</div>
+    <h1>工件台</h1>
+    <p>先看哪些测试还没形成红绿闭环，再进入行为树、编辑断言或查看最近一次失败。这里不放装饰性统计。</p>
+  </div>
+  <div class="actions">
+    <a class="button signal" href="/app/projects/new">导入缺陷与修复快照</a>
+    <a class="button secondary" href="/app/assistant">打开 AI 助手</a>
+  </div>
+</div>
+
+{% if projects %}
+<div class="split" style="margin-top:28px;">
+  <section aria-labelledby="project-list-title">
+    <div class="kicker">Projects in the bench</div>
+    <h2 id="project-list-title" style="margin:8px 0 18px;">当前项目</h2>
+    <div class="grid-2">
+      {% for item in projects %}
+      <article class="panel">
+        <div style="display:flex;justify-content:space-between;gap:12px;align-items:start;">
+          <div>
+            <div class="mono-small">CASE {{ "%02d"|format(loop.index) }} / {{ item.project.id[:8] }}</div>
+            <h3 style="margin:7px 0 6px;"><a href="/app/projects/{{ item.project.id }}">{{ item.project.name }}</a></h3>
+          </div>
+          <span class="status {{ item.status_tone }}">{{ item.status_label }}</span>
+        </div>
+        <p class="muted" style="font-size:.88rem;min-height:3.2em;">{{ item.project.summary }}</p>
+        <div class="grid-3" style="gap:8px;margin:16px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:10px 0;">
+          <div><b class="mono">{{ item.cases }}</b><div class="mono-small">测试</div></div>
+          <div><b class="mono">{{ item.verified }}</b><div class="mono-small">已核</div></div>
+          <div><b class="mono">{{ item.runs }}</b><div class="mono-small">运行</div></div>
+        </div>
+        <div class="mono-small">defect {{ item.defect_digest[:10] }} · fixed {{ item.fixed_digest[:10] }}</div>
+        <div class="actions" style="margin-top:16px;">
+          <a class="button secondary" href="/app/projects/{{ item.project.id }}">进入工作台</a>
+          {% if item.last_run %}<a class="mono-small" href="/app/runs/{{ item.last_run.id }}">{{ item.last_run.mode|upper }} · {{ item.last_run.status }}</a>{% endif %}
+        </div>
+      </article>
+      {% endfor %}
+    </div>
+  </section>
+
+  <aside>
+    <div class="kicker">Next actions</div>
+    <h2 style="margin:8px 0 18px;">待处理</h2>
+    <div class="panel">
+      {% if queue %}
+        {% for item in queue %}
+        <div style="padding:0 0 14px;margin:0 0 14px;border-bottom:1px solid var(--line);">
+          <div class="mono-small">{{ item.kind }}</div>
+          <strong style="display:block;margin:3px 0;"><a href="{{ item.url }}">{{ item.title }}</a></strong>
+          <span class="muted small">{{ item.detail }}</span>
+        </div>
+        {% endfor %}
+      {% else %}
+        <p class="muted" style="margin:0;">当前没有待验证或待确认的工件。可以继续新建测试或在助手中生成候选。</p>
+      {% endif %}
+    </div>
+    <div class="panel dark" style="margin-top:18px;">
+      <div class="eyebrow" style="color:#ff9c86;">Local identity</div>
+      <p style="margin:8px 0 0;color:#c6d2c8;font-size:.88rem;">{{ profile.name }} · {{ profile.bench }}<br>单人本机版，无登录。任何能访问本机端口的人都能读取这里的数据。</p>
+    </div>
+  </aside>
+</div>
+{% else %}
+<div class="empty" style="margin-top:30px;">
+  <div class="kicker">Empty bench</div>
+  <strong>还没有测试工件</strong>
+  <p class="muted">导入同一缺陷的缺陷版与修复版目录。首版只接受导入根目录下的 Python/pytest 项目，两个快照内容必须不同。</p>
+  <a class="button signal" href="/app/projects/new">导入一对快照</a>
+</div>
+{% endif %}
+{% endblock %}

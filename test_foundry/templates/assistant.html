@@ -1,0 +1,159 @@
+{% extends "base.html" %}
+{% block title %}AI 回归助手{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <div class="eyebrow">Assistant / judgment → explanation → draft → plan</div>
+    <h1>AI 回归助手</h1>
+    <p>先看将发送哪些资料，再让模型读取已授权的行为和源码片段。模型只提出候选，应用后仍需你编辑、确认并运行红绿验证。</p>
+  </div>
+  <a class="button secondary" href="/app/settings/ai">检查模型接入</a>
+</div>
+
+<div class="assistant-grid" style="margin-top:26px;">
+  <aside>
+    <form method="post" action="/app/assistant/tasks" class="panel">
+      <div class="kicker">New analysis</div>
+      <h2 style="font-size:1.35rem;margin:6px 0 16px;">建立候选任务</h2>
+      {% if projects and behaviors %}
+      <div class="field" style="margin-bottom:14px;">
+        <label for="project_id">项目</label>
+        <select id="project_id" name="project_id" data-project-select required>
+          {% for item in projects %}<option value="{{ item.id }}" {% if selected_project and selected_project.id == item.id %}selected{% endif %}>{{ item.name }}</option>{% endfor %}
+        </select>
+      </div>
+      <div class="field" style="margin-bottom:14px;">
+        <label for="behavior_id">行为节点</label>
+        <select id="behavior_id" name="behavior_id" data-behavior-select required>
+          {% for item in behaviors %}<option value="{{ item.id }}" data-project="{{ item.project_id }}" {% if selected_behavior and selected_behavior.id == item.id %}selected{% endif %}>{{ item.title }}</option>{% endfor %}
+        </select>
+      </div>
+      <div class="field" style="margin-bottom:14px;">
+        <label for="target_case_id">目标测试（可选）</label>
+        <select id="target_case_id" name="target_case_id">
+          <option value="">新建测试草稿</option>
+          {% for item in cases %}<option value="{{ item.id }}" data-project="{{ item.project_id }}">{{ item.name }} · v{{ item.current_version }}</option>{% endfor %}
+        </select>
+        <span class="hint">选中已有测试时，应用候选会生成新版本；版本冲突会拒绝覆盖。</span>
+      </div>
+      <div class="note small">发送范围只包括：项目摘要/契约、所选行为、缺陷快照文件清单、所选源码行段，以及目标测试的版本号。不会发送 API Key，也不会发送未选文件正文。</div>
+      <button type="submit" class="signal" style="width:100%;margin-top:14px;" data-pending="准备范围…">查看发送范围</button>
+      {% else %}
+      <div class="empty" style="padding:24px 10px;"><strong>先建立项目和至少一个行为</strong><p class="muted">助手需要明确的行为与源码引用，不能凭空生成断言。</p><a class="button" href="/app/projects/new">导入项目</a></div>
+      {% endif %}
+    </form>
+
+    {% if tasks %}
+    <div class="panel" style="margin-top:18px;">
+      <div class="kicker">Recent tasks</div>
+      {% for item in tasks %}
+      <div style="padding:10px 0;border-bottom:1px solid var(--line);">
+        <a href="/app/assistant?task={{ item.id }}"><strong>{{ item.created_at[:16]|replace('T',' ') }}</strong></a>
+        <div class="mono-small">{{ item.status }} · {{ item.request_count }} requests</div>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </aside>
+
+  <section>
+    {% if error and not task %}
+    <div class="panel"><div class="note fail">{{ error }}</div></div>
+    {% endif %}
+
+    {% if task %}
+      {% if task.status == 'prepared' %}
+      <div class="panel">
+        <div class="panel-head" style="padding:0 0 14px;"><h2>发送范围确认</h2><span class="status warn">尚未发送</span></div>
+        <div class="scope-box">
+          <strong>{{ preview_data.project }} / {{ preview_data.behavior }}</strong>
+          <p class="small" style="margin:5px 0;">快照：{{ preview_data.revision }} · {{ preview_data.files|length }} 个文件</p>
+          <div class="mono-small">文件清单：{{ preview_data.files|join(', ') }}</div>
+          <p class="small" style="margin:12px 0 0;">{{ preview_data.scope_note }}</p>
+        </div>
+        <div style="margin-top:16px;">
+          <div class="code-label"><span>source excerpt sent to the model</span><span>line-numbered</span></div>
+          <pre class="console">{{ preview_data.source_excerpt }}</pre>
+        </div>
+        <form method="post" action="/app/assistant/{{ task.id }}/run" style="margin-top:16px;" class="actions">
+          <button type="submit" class="signal" data-pending="模型读取与规划中…">确认并请求模型</button>
+          <span class="mono-small">最多 4 次请求 · 40s 超时 · BYOK 费用记在你的供应商账号</span>
+        </form>
+      </div>
+
+      {% elif task.status in ['completed', 'applied'] and proposal %}
+      <div class="proposal">
+        <div class="proposal-head">
+          <div><div class="kicker">Proposal / {{ task.request_count }} model requests</div><h2 style="font-size:1.45rem;margin-top:5px;">判断、解释与候选测试</h2></div>
+          <span class="stamp {{ 'pass' if task.status == 'applied' else 'warn' }}">{{ '已应用' if task.status == 'applied' else '待确认' }}</span>
+        </div>
+        <div class="panel-body">
+          <div class="kicker">01 / Judgment</div>
+          <h3 style="margin:6px 0 10px;">{{ proposal.judgment.summary }}</h3>
+          {% for finding in proposal.judgment.findings %}
+          <div class="finding">
+            <h4>{{ finding.behavior }} · {{ finding.priority }}</h4>
+            <p>{{ finding.risk }}{% if finding.uncertain %} · 待核实{% endif %}</p>
+            <div class="refs">{% for ref in finding.refs %}<span class="ref">{{ ref }}</span>{% endfor %}</div>
+          </div>
+          {% endfor %}
+
+          <div class="kicker" style="margin-top:22px;">02 / Explanation</div>
+          <p style="margin-top:7px;">{{ proposal.explanation.summary }}</p>
+          <div class="note pass small"><strong>断言依据：</strong>{{ proposal.explanation.assertion_basis }}</div>
+          <div class="refs">{% for ref in proposal.explanation.refs %}<span class="ref">{{ ref }}</span>{% endfor %}</div>
+
+          <div class="kicker" style="margin-top:24px;">03 / Generated draft</div>
+          <div style="display:flex;justify-content:space-between;gap:12px;margin:7px 0;flex-wrap:wrap;"><strong class="mono">{{ proposal.generated.test_name }}</strong><span class="mono-small">{{ proposal.plan.decision }} → {{ proposal.plan.next_action }}</span></div>
+          <pre class="console">{{ proposal.generated.test_content }}</pre>
+          {% if proposal.generated.fixture_content %}
+          <div class="code-label" style="margin-top:12px;"><span>conftest.py</span><span>fixture</span></div>
+          <pre class="console">{{ proposal.generated.fixture_content }}</pre>
+          {% endif %}
+
+          <div class="kicker" style="margin-top:24px;">04 / Tool plan trace</div>
+          {% if trace %}
+          <ol class="trace">
+            {% for step in trace %}
+            <li>
+              <b>{{ step.type }}{% if step.tool %} · {{ step.tool }}{% endif %}</b>
+              <p>{{ step.rationale or step.message or '' }}</p>
+              {% if step.observation %}<pre class="mono-small" style="max-height:150px;overflow:auto;background:var(--paper);padding:8px;margin-top:7px;">{{ step.observation|tojson(indent=2) }}</pre>{% endif %}
+            </li>
+            {% endfor %}
+          </ol>
+          {% else %}<p class="muted">没有工具轨迹。</p>{% endif %}
+
+          <div class="form-actions">
+            {% if task.status == 'applied' %}
+              <span class="status pass">已应用到版本 {{ task.applied_version_id[:10] }}</span>
+              {% if applied_case_id %}<a class="button" href="/app/projects/{{ task.project_id }}?case={{ applied_case_id }}">继续编辑与验证</a>{% endif %}
+            {% else %}
+              <span class="mono-small">应用只创建/修订测试草稿，不会自动运行 pytest。</span>
+              <form method="post" action="/app/assistant/{{ task.id }}/apply"><button type="submit" class="signal" data-pending="写入草稿…">应用为测试草稿</button></form>
+            {% endif %}
+          </div>
+        </div>
+      </div>
+
+      {% elif task.status == 'error' %}
+      <div class="panel">
+        <div class="panel-head" style="padding:0 0 12px;"><h2>任务未完成</h2><span class="status fail">error</span></div>
+        <div class="note fail">{{ error or '模型或校验失败，已保留任务和输入。' }}</div>
+        <p class="mono-small" style="margin-top:12px;">{{ task.request_count }} 次请求 · 你可以检查模型接入后重新建立任务，或回到工作台手工编辑。</p>
+        <a class="button secondary" href="/app/settings/ai">检查模型配置</a>
+      </div>
+      {% else %}
+      <div class="panel"><div class="status warn">任务 {{ task.status }}</div><p class="muted" style="margin-top:10px;">任务正在处理中或状态未知，请刷新。</p></div>
+      {% endif %}
+    {% else %}
+      <div class="panel dark">
+        <div class="eyebrow" style="color:#ff9c86;">Four capabilities, one task</div>
+        <h2 style="color:#f3f6f1;margin:8px 0 14px;">不是四个按钮，而是一条有工具反馈的路径。</h2>
+        <p style="color:#bdc9bf;">判断先对照行为、源码和已有测试，引用真实行段；解释说明断言为什么能抓住回归；生成产出可编辑 pytest 与 fixture；规划先选登记工具，读取观察后再决定下一步。</p>
+        <div class="run-contract" style="margin-top:16px;"><b>01</b> read behavior / source span<br><b>02</b> search existing tests<br><b>03</b> finish or choose another read<br><b>04</b> generate one structured candidate</div>
+      </div>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

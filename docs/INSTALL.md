@@ -1,0 +1,96 @@
+# Install and operate
+
+## Requirements
+
+- Python 3.10, 3.11 or 3.12
+- `uv`
+- Linux/macOS or Windows; the runner command uses `sys.executable`
+- For the browser evidence only: Playwright Chromium
+
+## Install
+
+```bash
+uv sync --locked --extra dev
+uv run alembic upgrade head
+uv run test-foundry serve --host 127.0.0.1 --port 8000
+```
+
+Open `http://127.0.0.1:8000`. The default database is `data/runtime/test-foundry.db`; the default import root is `data`.
+
+## Demo
+
+In the UI choose **新建**, then:
+
+- name: `会员免运边界`
+- summary: `会员在 3000 分应免运，缺陷版仍收 300。`
+- contract: `2999 分收 300；3000 分收 0；普通用户从 5000 分免运。`
+- defect path: `demo_project/buggy`
+- fixed path: `demo_project/fixed`
+
+Add a behavior at `src/demo_shop/shipping.py:5`, then use the test editor or the assistant. The demo test is:
+
+```python
+from demo_shop.shipping import shipping_fee
+
+
+def test_member_shipping_boundary(member_cases):
+    for points, expected in member_cases:
+        assert shipping_fee("member", points) == expected
+```
+
+with fixture:
+
+```python
+import pytest
+
+
+@pytest.fixture
+def member_cases():
+    return [(2999, 300), (3000, 0), (5000, 0)]
+```
+
+The defect charges 300 at 3000, so the second assertion fails (`assert 300 == 0`); the fix returns 0 and passes.
+
+## CLI
+
+```bash
+uv run test-foundry --help
+uv run test-foundry add-project --name "..." --summary "..." --defect demo_project/buggy --fixed demo_project/fixed
+uv run test-foundry validate
+uv run test-foundry export-project <project_id> --output project.json
+```
+
+## Configuration
+
+Environment variables (see `.env.example`):
+
+- `TEST_FOUNDRY_DATA_DIR` — runtime directory, default `data/runtime`
+- `TEST_FOUNDRY_DATABASE_URL` — SQLAlchemy URL, default SQLite in the runtime directory
+- `TEST_FOUNDRY_IMPORT_ROOT` — the only root from which source directories may be imported
+- `TEST_FOUNDRY_RUN_TIMEOUT` — seconds, default 30
+
+The Fernet key is generated under the runtime directory on first use. Do not commit it. The model key is entered in **设置 → 模型接入**, encrypted at rest and never echoed in full.
+
+## Supported inputs and exports
+
+Inputs are text source trees; binary files are skipped, maximum 100 files per snapshot and 200 KB per file. Pytest is the only test framework in 0.1.0.
+
+Exports:
+
+- project JSON (`/exports/projects/{id}.json`)
+- JUnit (`/exports/runs/{run_id}/junit.xml`)
+- test source (`/exports/cases/{case_id}/test.py`)
+- fixture source (`/exports/cases/{case_id}/conftest.py`)
+- assistant task JSON (`/exports/assistant/{task_id}.json`)
+
+## Recovery
+
+- A failed migration: inspect `alembic current`, then `alembic upgrade head`; do not delete the database without a backup.
+- A failed run: open the run detail, read `error`/`stderr`; the test version and source snapshot remain.
+- A version conflict: reload the workspace, copy your edit, save against the new version.
+- A model failure: the task is persisted as `error`; the manual editor still works.
+- A removed model config does not remove tests or runs.
+
+## Verification boundary
+
+The runner is a subprocess with timeout and output caps, **not a security sandbox** and not network-isolated. Use a container or VM for untrusted source. Do not use real production credentials in a test. The project's own tests and the browser flow are designed to run in GitHub Actions; until the CI run is green, no test-pass claim is made.

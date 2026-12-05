@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}页面不存在{% endblock %}
+{% block content %}
+<div style="min-height:62vh;display:grid;place-items:center;padding:60px 0;">
+  <div style="max-width:720px;">
+    <div class="eyebrow">404 / specimen missing</div>
+    <h1 style="font-size:clamp(3rem,9vw,7rem);margin:8px 0;">没有这件工件。</h1>
+    <p class="muted">地址可能写错，或记录属于已清理的本机数据库。没有猜测性重定向；请从工件台重新定位。</p>
+    <div class="actions"><a class="button signal" href="/app">回到工件台</a><a class="button secondary" href="/help">查看帮助</a></div>
+  </div>
+</div>
+{% endblock %}

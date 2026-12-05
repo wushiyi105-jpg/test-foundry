@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}常规设置{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><div class="eyebrow">Settings / local preferences</div><h1>常规设置</h1><p>只展示已经接通并会实际影响界面的选项。模型 Key 与连接测试单独放在模型接入页。</p></div>
+  <a class="button secondary" href="/app">返回工件台</a>
+</div>
+
+<div class="split" style="margin-top:24px;">
+  <form method="post" action="/app/settings" class="panel">
+    <div class="setting-row">
+      <div><h3>默认验证模式</h3><p>进入工作台时优先展示的运行按钮，不改变红绿配对规则。</p></div>
+      <div><select name="default_mode"><option value="red" {% if settings.default_mode == 'red' %}selected{% endif %}>先跑缺陷红测</option><option value="green" {% if settings.default_mode == 'green' %}selected{% endif %}>先跑修复绿测</option></select></div>
+    </div>
+    <div class="setting-row">
+      <div><h3>代码密度</h3><p>控制编辑区默认高度；窄屏始终按分区纵向排列。</p></div>
+      <div><select name="density"><option value="comfortable" {% if settings.density == 'comfortable' %}selected{% endif %}>舒适</option><option value="compact" {% if settings.density == 'compact' %}selected{% endif %}>紧凑</option></select></div>
+    </div>
+    <div class="setting-row">
+      <div><h3>时区</h3><p>运行记录仍以 UTC 保存；页面显示当前选择，避免把时间当成当地时间。</p></div>
+      <div><select name="timezone"><option value="Asia/Shanghai" {% if settings.timezone == 'Asia/Shanghai' %}selected{% endif %}>Asia/Shanghai</option><option value="UTC" {% if settings.timezone == 'UTC' %}selected{% endif %}>UTC</option></select></div>
+    </div>
+    <div class="form-actions"><span class="mono-small">保存后刷新仍生效。</span><button type="submit">保存设置</button></div>
+  </form>
+
+  <aside>
+    <div class="panel">
+      <div class="kicker">Account</div>
+      <h3 style="margin:8px 0 10px;">本机身份，不是在线账户</h3>
+      <p class="muted small">没有登录、注册、找回密码或团队邀请。任何能打开本机端口的人都能访问数据；不要把服务直接暴露到公网。</p>
+      <a class="button secondary" href="/app/me">编辑署名</a>
+    </div>
+    <div class="panel" style="margin-top:18px;">
+      <div class="kicker">Data export</div>
+      <p class="muted small">每个项目可在工作台导出 JSON。运行详情可下载 JUnit；测试详情可下载 pytest 文件。当前没有“一键删除全部数据”按钮，删除本机数据目录前请先备份。</p>
+      <a class="button secondary" href="/app">选择项目导出</a>
+    </div>
+  </aside>
+</div>
+{% endblock %}

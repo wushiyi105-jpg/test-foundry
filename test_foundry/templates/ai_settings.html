@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}模型接入{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><div class="eyebrow">BYOK / OpenAI-compatible</div><h1>模型接入</h1><p>使用你自己的 OpenAI 兼容 Chat Completions 接口。保存只写本机加密配置；只有你主动点击“测试连接”或在助手执行任务时，才会发出模型请求。</p></div>
+  <a class="button secondary" href="/app/assistant">进入助手</a>
+</div>
+
+<div class="split" style="margin-top:26px;">
+  <form method="post" action="/app/settings/ai" class="panel">
+    <div class="panel-head" style="padding:0 0 14px;"><h2 style="font-size:1.2rem;">连接配置</h2>{% if ai %}<span class="status {{ 'pass' if ai.verified_at else 'warn' }}">{{ '已验证' if ai.verified_at else '已保存，未验证' }}</span>{% else %}<span class="status draft">未配置</span>{% endif %}</div>
+    <div class="field" style="margin-bottom:16px;">
+      <label for="base_url">API Base URL</label>
+      <input id="base_url" name="base_url" type="url" required placeholder="https://api.example.com/v1" value="{{ ai.base_url if ai else '' }}">
+      <span class="hint">请求发往 <span class="mono">{base_url}/chat/completions</span>；不跟随 3xx 重定向，避免把 Key 发到另一目的地。</span>
+    </div>
+    <div class="field" style="margin-bottom:16px;">
+      <label for="model">模型名</label>
+      <input id="model" name="model" type="text" required placeholder="your-model-name" value="{{ ai.model if ai else '' }}">
+      <span class="hint">实际可用模型由你的供应商决定；本产品不猜模型能力。</span>
+    </div>
+    <div class="field" style="margin-bottom:16px;">
+      <label for="api_key">API Key</label>
+      <input id="api_key" name="api_key" type="password" autocomplete="new-password" placeholder="{% if ai %}{{ ai.masked_key }}（留空保留）{% else %}sk-...{% endif %}">
+      <span class="hint">{% if ai %}当前掩码：{{ ai.masked_key }}。填写新值才会替换；不会回显原文。{% else %}Key 在服务端加密保存，浏览器不保存。{% endif %}</span>
+    </div>
+    <div class="form-actions"><span class="mono-small">保存不发送请求；替换或删除 Key 会使“已验证”失效。</span><button type="submit" data-pending="保存配置…">保存配置</button></div>
+  </form>
+
+  <aside>
+    <div class="panel">
+      <div class="kicker">Connection test</div>
+      <h3 style="margin:8px 0 10px;">由你主动发起</h3>
+      <p class="muted small">测试会发送一条固定的 JSON 结构请求到你填写的地址，可能产生少量供应商费用。</p>
+      {% if ai %}
+      <form method="post" action="/app/settings/ai/test"><button type="submit" class="signal" data-pending="测试连接中…" style="width:100%;">测试当前配置</button></form>
+      <div class="mono-small" style="margin-top:10px;">{% if ai.verified_at %}最近验证：{{ ai.verified_at[:19]|replace('T',' ') }} UTC{% else %}尚未验证。保存成功不代表连接成功。{% endif %}</div>
+      {% else %}
+      <button type="button" disabled style="width:100%;">先保存配置</button>
+      {% endif %}
+    </div>
+
+    {% if ai %}
+    <div class="panel" style="margin-top:18px;">
+      <div class="kicker">Remove key</div>
+      <p class="muted small">删除后，助手任务会停止在“未配置”状态；已有测试和运行不受影响。</p>
+      <form method="post" action="/app/settings/ai/delete" onsubmit="return confirm('删除已保存的 API Key 与模型配置？');"><button type="submit" class="danger" style="width:100%;">删除模型配置</button></form>
+    </div>
+    {% endif %}
+
+    <div class="panel dark" style="margin-top:18px;">
+      <div class="eyebrow" style="color:#ff9c86;">What leaves this machine</div>
+      <p style="color:#bdc9bf;font-size:.88rem;">助手请求包含项目摘要、契约、所选行为、缺陷文件清单、引用行段和工具观察，不包含 Key、其他项目文件或未选择的测试正文。真实供应商的留存与计费遵循你的账号协议。</p>
+    </div>
+  </aside>
+</div>
+{% endblock %}

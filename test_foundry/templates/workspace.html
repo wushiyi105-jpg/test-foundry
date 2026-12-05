@@ -1,0 +1,223 @@
+{% extends "base.html" %}
+{% block title %}{{ project.name }}{% endblock %}
+{% block content %}
+<header class="workspace-head">
+  <div class="workspace-title">
+    <div>
+      <div class="eyebrow">Foundry bench / {{ project.id[:8] }}</div>
+      <h1>{{ project.name }}</h1>
+      <div class="workspace-meta">
+        <span>DEFECT {{ defect.digest[:12] }}</span>
+        <span>FIXED {{ fixed.digest[:12] }}</span>
+        <span>{{ behaviors|length }} BEHAVIORS</span>
+        <span>{{ cases|length }} TESTS</span>
+      </div>
+    </div>
+    <div class="actions">
+      <a class="button secondary" href="/app/projects/{{ project.id }}/history{% if selected_case %}?case={{ selected_case.id }}{% endif %}">历史与差异</a>
+      <a class="button secondary" href="/app/assistant?project={{ project.id }}{% if selected_behavior %}&behavior={{ selected_behavior.id }}{% endif %}{% if selected_case %}&case={{ selected_case.id }}{% endif %}">AI 提议候选</a>
+    </div>
+  </div>
+</header>
+
+<nav class="mobile-jump" aria-label="工作台分区">
+  <a href="#tree">01 行为树</a><a href="#editor">02 测试编辑</a><a href="#result">03 验证结果</a>
+</nav>
+
+<div class="workbench">
+  <aside class="bench-col" id="tree">
+    <div class="col-head"><h2>01 / Behavior tree</h2><span class="mono-small">{{ behaviors|length }}</span></div>
+    <div class="col-body">
+      {% if behaviors %}
+      <ul class="tree">
+        {% for root in behaviors if not root.parent_id %}
+        <li>
+          <a href="/app/projects/{{ project.id }}?behavior={{ root.id }}" {% if selected_behavior and selected_behavior.id == root.id %}aria-current="true"{% endif %}>
+            <span class="tree-title">{{ root.title }}</span>
+            <span class="tree-meta"><span class="tree-kind {{ root.kind }}">{{ root.kind }}</span><span>{{ root.priority }}</span></span>
+          </a>
+          {% set children = behaviors|selectattr('parent_id','equalto',root.id)|list %}
+          {% if children %}
+          <ul>
+            {% for child in children %}
+            <li>
+              <a href="/app/projects/{{ project.id }}?behavior={{ child.id }}" {% if selected_behavior and selected_behavior.id == child.id %}aria-current="true"{% endif %}>
+                <span class="tree-title">{{ child.title }}</span>
+                <span class="tree-meta"><span class="tree-kind {{ child.kind }}">{{ child.kind }}</span><span>{{ child.priority }}</span></span>
+              </a>
+            </li>
+            {% endfor %}
+          </ul>
+          {% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="muted small">还没有行为节点。先在下方写清一个预期行为，再从缺陷源码里找边界。</p>
+      {% endif %}
+
+      {% if selected_behavior %}
+      <div class="bench-subhead">Selected expectation</div>
+      <div class="source-slip">
+        <strong style="font-size:.88rem;">{{ selected_behavior.title }}</strong>
+        <p class="small" style="margin:6px 0;">{{ selected_behavior.expected }}</p>
+        <div class="mono-small">{{ selected_behavior.source_path }}:{{ selected_behavior.source_line }}</div>
+        <pre style="margin-top:8px;">{{ source_excerpt }}</pre>
+      </div>
+      {% endif %}
+
+      <details style="margin-top:18px;">
+        <summary style="cursor:pointer;font-weight:700;font-size:.84rem;min-height:44px;display:flex;align-items:center;">＋ 添加行为 / 边界</summary>
+        <form method="post" action="/app/projects/{{ project.id }}/behaviors" style="margin-top:10px;">
+          <div class="field" style="margin-bottom:10px;"><label for="b-title">标题</label><input id="b-title" name="title" required placeholder="会员免运门槛"></div>
+          <div class="field" style="margin-bottom:10px;"><label for="b-kind">类型</label><select id="b-kind" name="kind"><option value="behavior">behavior</option><option value="boundary">boundary</option></select></div>
+          <div class="field" style="margin-bottom:10px;"><label for="b-expected">预期</label><textarea id="b-expected" name="expected" required placeholder="满 3000 分会员免运；2999 分仍收 300。"></textarea></div>
+          <div class="field" style="margin-bottom:10px;"><label for="b-path">源码文件</label><input id="b-path" name="source_path" required placeholder="src/demo_shop/shipping.py"></div>
+          <div class="field" style="margin-bottom:10px;"><label for="b-line">行号</label><input id="b-line" name="source_line" type="number" min="1" value="1" required></div>
+          <div class="field" style="margin-bottom:10px;"><label for="b-priority">优先级</label><select id="b-priority" name="priority"><option value="high">high</option><option value="medium">medium</option><option value="low">low</option></select></div>
+          <div class="field" style="margin-bottom:10px;"><label for="b-parent">父节点（可选）</label><select id="b-parent" name="parent_id"><option value="">无</option>{% for item in behaviors %}<option value="{{ item.id }}">{{ item.title }}</option>{% endfor %}</select></div>
+          <button type="submit" style="width:100%;" class="secondary">锁定这个预期</button>
+        </form>
+      </details>
+    </div>
+  </aside>
+
+  <section class="bench-col editor-wrap" id="editor">
+    <div class="col-head"><h2>02 / Test editor</h2><span class="mono-small">{% if selected_version %}v{{ selected_version.version }} · {{ selected_version.test_sha256[:10] }}{% else %}draft{% endif %}</span></div>
+    {% if selected_behavior %}
+    <div class="editor-title">
+      <div class="kicker">Selected target</div>
+      <h2>{{ selected_behavior.title }}</h2>
+      <p class="muted small" style="margin-top:6px;">{{ selected_behavior.expected }}</p>
+      <div class="actions">
+        {% for case in cases if case.behavior_id == selected_behavior.id %}
+          <a class="button secondary" style="min-height:36px;padding:6px 10px;font-size:.78rem;" href="/app/projects/{{ project.id }}?behavior={{ selected_behavior.id }}&case={{ case.id }}">{{ case.name }} · v{{ case.current_version }}</a>
+        {% endfor %}
+      </div>
+    </div>
+
+    <div data-tabs>
+      <div class="tabs" role="tablist" aria-label="测试文件与复现">
+        <button type="button" class="tab-button" role="tab" data-tab="test" aria-selected="true">test_regression.py</button>
+        <button type="button" class="tab-button" role="tab" data-tab="fixture" aria-selected="false">conftest.py</button>
+        <button type="button" class="tab-button" role="tab" data-tab="repro" aria-selected="false">复现说明</button>
+      </div>
+
+      <div class="tab-panel active" data-panel="test" role="tabpanel">
+        {% if selected_case %}
+        <form method="post" action="/app/cases/{{ selected_case.id }}/versions">
+          <input type="hidden" name="expected_version" value="{{ selected_case.current_version }}">
+          <input type="hidden" name="behavior_id" value="{{ selected_behavior.id }}">
+          <div class="code-label"><span>editable pytest source</span><span>v{{ selected_version.version }} · current</span></div>
+          <textarea class="code tall" name="content" aria-label="pytest 测试内容" required>{{ selected_version.content }}</textarea>
+          <div class="editor-actions">
+            <span class="mono-small">保存生成 v{{ selected_case.current_version + 1 }}；旧版本和旧运行不覆盖。</span>
+            <button type="submit" data-pending="保存新版本…">保存新版本</button>
+          </div>
+        </form>
+        {% else %}
+        <form method="post" action="/app/projects/{{ project.id }}/cases">
+          <input type="hidden" name="behavior_id" value="{{ selected_behavior.id }}">
+          <div class="field" style="margin-bottom:10px;"><label for="case-name">测试名</label><input id="case-name" name="name" value="{{ selected_behavior.title }} 回归" required></div>
+          <div class="code-label"><span>manual draft / editable</span><span>v1</span></div>
+          <textarea class="code tall" name="content" aria-label="pytest 测试内容" required>{{ default_content }}</textarea>
+          <div class="editor-actions"><span class="mono-small">未接模型也可手工写。先保存草稿，再验证。</span><button type="submit">建立测试草稿</button></div>
+        </form>
+        {% endif %}
+      </div>
+
+      <div class="tab-panel" data-panel="fixture" role="tabpanel">
+        {% if selected_case %}
+        <form method="post" action="/app/cases/{{ selected_case.id }}/versions">
+          <input type="hidden" name="expected_version" value="{{ selected_case.current_version }}">
+          <input type="hidden" name="behavior_id" value="{{ selected_behavior.id }}">
+          <input type="hidden" name="content" value="{{ selected_version.content }}">
+          <div class="code-label"><span>conftest.py / optional fixture</span><span>same version transaction</span></div>
+          <textarea class="code medium" name="fixture_content" aria-label="pytest fixture 内容">{{ selected_version.fixture_content }}</textarea>
+          <div class="editor-actions"><span class="mono-small">fixture 与测试内容一起保存为同一版本。</span><button type="submit">保存新版本</button></div>
+        </form>
+        {% else %}
+        <div class="empty"><strong>先建立测试草稿</strong><p class="muted">fixture 和测试共用版本，保存时会一起绑定。</p></div>
+        {% endif %}
+      </div>
+
+      <div class="tab-panel" data-panel="repro" role="tabpanel">
+        {% if selected_case %}
+        <form method="post" action="/app/cases/{{ selected_case.id }}/versions">
+          <input type="hidden" name="expected_version" value="{{ selected_case.current_version }}">
+          <input type="hidden" name="behavior_id" value="{{ selected_behavior.id }}">
+          <input type="hidden" name="content" value="{{ selected_version.content }}">
+          <input type="hidden" name="fixture_content" value="{{ selected_version.fixture_content }}">
+          <div class="field"><label for="repro">复现步骤</label><textarea id="repro" name="repro_steps" class="medium">{{ selected_version.repro_steps }}</textarea></div>
+          <div class="editor-actions"><span class="mono-small">会随测试版本导出，不会自动执行任意 shell。</span><button type="submit">保存新版本</button></div>
+        </form>
+        {% else %}
+        <p class="muted">保存测试后填写复现步骤。</p>
+        {% endif %}
+        <div class="note" style="margin-top:18px;">运行器只接受登记的工具调用：固定执行 <span class="mono">python -m pytest tests</span>，限制 30 秒与 200 KB 输出。它不解析模型给出的任意命令。</div>
+      </div>
+    </div>
+    {% else %}
+    <div class="empty" style="margin:22px;"><strong>先选择一个行为节点</strong><p class="muted">行为树把“要防止什么”放在测试之前，避免直接写断言。</p></div>
+    {% endif %}
+  </section>
+
+  <aside class="bench-col result-panel" id="result">
+    <div class="col-head"><h2>03 / Verification</h2><span class="mono-small">RED → GREEN</span></div>
+    <div class="col-body">
+      {% if selected_case and selected_version %}
+        <div class="run-contract">
+          <div><b>object</b> {{ project.name }} / {{ selected_case.name }}</div>
+          <div><b>test</b> v{{ selected_version.version }} · {{ selected_version.test_sha256[:12] }}</div>
+          <div><b>defect</b> {{ defect.digest[:12] }}</div>
+          <div><b>fixed</b> {{ fixed.digest[:12] }}</div>
+          <div><b>command</b> python -m pytest tests -q --maxfail=5</div>
+          <div><b>limits</b> 30s · 200 KB output · local subprocess</div>
+        </div>
+
+        <div class="run-card" style="margin-top:14px;">
+          <div class="run-card-head"><span class="mono-small">LATEST RED / DEFECT</span>{% if red_run %}<span class="status {{ red_run|status_tone }}">{{ red_run.status }}</span>{% else %}<span class="status draft">未运行</span>{% endif %}</div>
+          <div class="run-card-body">
+            {% if red_run %}<p>{{ red_run.summary }}</p><a class="mono-small" href="/app/runs/{{ red_run.id }}">查看断言与实际输出 →</a>{% else %}<p>目标断言应在缺陷快照上失败。失败必须来自断言，不是导入或依赖错误。</p>{% endif %}
+            <form method="post" action="/app/projects/{{ project.id }}/runs" class="run-form">
+              <input type="hidden" name="run_key" value="{{ red_key }}">
+              <input type="hidden" name="case_id" value="{{ selected_case.id }}">
+              <input type="hidden" name="version_id" value="{{ selected_version.id }}">
+              <input type="hidden" name="revision_id" value="{{ defect.id }}">
+              <input type="hidden" name="mode" value="red">
+              <button type="submit" class="signal" data-pending="运行红测…">确认对象并运行红测</button>
+            </form>
+          </div>
+        </div>
+
+        <div class="run-card">
+          <div class="run-card-head"><span class="mono-small">LATEST GREEN / FIXED</span>{% if green_run %}<span class="status {{ green_run|status_tone }}">{{ green_run.status }}</span>{% else %}<span class="status draft">未运行</span>{% endif %}</div>
+          <div class="run-card-body">
+            {% if green_run %}<p>{{ green_run.summary }}</p><a class="mono-small" href="/app/runs/{{ green_run.id }}">查看通过记录 →</a>{% else %}<p>同一测试版本应在修复快照上通过；使用不同源码摘要会被拒绝。</p>{% endif %}
+            <form method="post" action="/app/projects/{{ project.id }}/runs" class="run-form">
+              <input type="hidden" name="run_key" value="{{ green_key }}">
+              <input type="hidden" name="case_id" value="{{ selected_case.id }}">
+              <input type="hidden" name="version_id" value="{{ selected_version.id }}">
+              <input type="hidden" name="revision_id" value="{{ fixed.id }}">
+              <input type="hidden" name="mode" value="green">
+              <button type="submit" class="secondary" data-pending="运行绿测…">确认对象并运行绿测</button>
+            </form>
+          </div>
+        </div>
+
+        {% if runs %}
+        <div class="bench-subhead" style="color:#9eb0a2;">Recent assertions</div>
+        {% set last = runs[0] %}
+        {% for item in last.cases %}
+        <div class="assert-row"><strong>{{ item.status|upper }} · {{ item.nodeid }}</strong>{% if item.message %}<span class="assert-message">{{ item.message[:500] }}</span>{% endif %}</div>
+        {% else %}
+        <p class="mono-small">该次运行没有可读的测试用例记录。</p>
+        {% endfor %}
+        {% endif %}
+      {% else %}
+        <div class="result-empty"><div class="stamp warn" style="margin-bottom:14px;">NO TEST</div><p>选择行为并建立测试版本后，才能确认红绿验证对象。</p></div>
+      {% endif %}
+    </div>
+  </aside>
+</div>
+{% endblock %}

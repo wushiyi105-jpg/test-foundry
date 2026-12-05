@@ -1,0 +1,697 @@
+from __future__ import annotations
+
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+
+from sqlalchemy import (
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    create_engine,
+    delete,
+    select,
+)
+from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from test_foundry.domain.quality import ValidationError
+from test_foundry.domain.records import (
+    AIConfig,
+    AssistantTask,
+    BehaviorNode,
+    Project,
+    RunCase,
+    SourceFile,
+    SourceRevision,
+    TestCase,
+    TestVersion,
+    ValidationRun,
+)
+
+
+class VersionConflict(ValidationError):
+    pass
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class ProjectRow(Base):
+    __tablename__ = "projects"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    name: Mapped[str] = mapped_column(String(120))
+    summary: Mapped[str] = mapped_column(Text)
+    contract: Mapped[str] = mapped_column(Text)
+    defect_revision_id: Mapped[str] = mapped_column(String(36))
+    fixed_revision_id: Mapped[str] = mapped_column(String(36))
+    created_at: Mapped[str] = mapped_column(String(32))
+
+
+class SourceRevisionRow(Base):
+    __tablename__ = "source_revisions"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(String(36), index=True)
+    label: Mapped[str] = mapped_column(String(16))
+    digest: Mapped[str] = mapped_column(String(64), index=True)
+    created_at: Mapped[str] = mapped_column(String(32))
+    __table_args__ = (UniqueConstraint("project_id", "label", name="uq_revision_label"),)
+
+
+class SourceFileRow(Base):
+    __tablename__ = "source_files"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    revision_id: Mapped[str] = mapped_column(String(36), index=True)
+    path: Mapped[str] = mapped_column(String(300))
+    content: Mapped[str] = mapped_column(Text)
+    sha256: Mapped[str] = mapped_column(String(64))
+    __table_args__ = (UniqueConstraint("revision_id", "path", name="uq_revision_path"),)
+
+
+class BehaviorRow(Base):
+    __tablename__ = "behavior_nodes"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(String(36), index=True)
+    parent_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    title: Mapped[str] = mapped_column(String(200))
+    kind: Mapped[str] = mapped_column(String(20))
+    expected: Mapped[str] = mapped_column(Text)
+    source_path: Mapped[str] = mapped_column(String(300))
+    source_line: Mapped[int] = mapped_column(Integer)
+    priority: Mapped[str] = mapped_column(String(10))
+    created_at: Mapped[str] = mapped_column(String(32))
+
+
+class TestCaseRow(Base):
+    __tablename__ = "test_cases"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(String(36), index=True)
+    behavior_id: Mapped[str] = mapped_column(String(36), index=True)
+    name: Mapped[str] = mapped_column(String(160))
+    current_version: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(20))
+    created_at: Mapped[str] = mapped_column(String(32))
+    updated_at: Mapped[str] = mapped_column(String(32))
+
+
+class TestVersionRow(Base):
+    __tablename__ = "test_versions"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    case_id: Mapped[str] = mapped_column(String(36), index=True)
+    version: Mapped[int] = mapped_column(Integer)
+    content: Mapped[str] = mapped_column(Text)
+    fixture_content: Mapped[str] = mapped_column(Text)
+    repro_steps: Mapped[str] = mapped_column(Text)
+    test_sha256: Mapped[str] = mapped_column(String(64))
+    source_digest: Mapped[str] = mapped_column(String(64))
+    note: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[str] = mapped_column(String(32))
+    __table_args__ = (UniqueConstraint("case_id", "version", name="uq_case_version"),)
+
+
+class ValidationRunRow(Base):
+    __tablename__ = "validation_runs"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(String(36), index=True)
+    case_id: Mapped[str] = mapped_column(String(36), index=True)
+    version_id: Mapped[str] = mapped_column(String(36))
+    revision_id: Mapped[str] = mapped_column(String(36))
+    mode: Mapped[str] = mapped_column(String(10))
+    status: Mapped[str] = mapped_column(String(24))
+    command: Mapped[str] = mapped_column(Text)
+    exit_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    duration_ms: Mapped[int] = mapped_column(Integer)
+    summary: Mapped[str] = mapped_column(Text)
+    stdout: Mapped[str] = mapped_column(Text)
+    stderr: Mapped[str] = mapped_column(Text)
+    junit_xml: Mapped[str] = mapped_column(Text)
+    run_key: Mapped[str] = mapped_column(String(80), unique=True)
+    created_at: Mapped[str] = mapped_column(String(32))
+    finished_at: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+
+class RunCaseRow(Base):
+    __tablename__ = "run_cases"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[str] = mapped_column(String(36), index=True)
+    nodeid: Mapped[str] = mapped_column(String(400))
+    status: Mapped[str] = mapped_column(String(20))
+    message: Mapped[str] = mapped_column(Text)
+
+
+class AssistantTaskRow(Base):
+    __tablename__ = "assistant_tasks"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(String(36), index=True)
+    behavior_id: Mapped[str] = mapped_column(String(36))
+    revision_id: Mapped[str] = mapped_column(String(36))
+    status: Mapped[str] = mapped_column(String(24))
+    request_count: Mapped[int] = mapped_column(Integer)
+    context_json: Mapped[str] = mapped_column(Text)
+    trace_json: Mapped[str] = mapped_column(Text)
+    proposal_json: Mapped[str] = mapped_column(Text)
+    applied_version_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[str] = mapped_column(String(32))
+
+
+class AIConfigRow(Base):
+    __tablename__ = "ai_configs"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    base_url: Mapped[str] = mapped_column(String(400))
+    model: Mapped[str] = mapped_column(String(160))
+    encrypted_key: Mapped[str] = mapped_column(Text)
+    verified_at: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    updated_at: Mapped[str] = mapped_column(String(32))
+
+
+class SettingRow(Base):
+    __tablename__ = "settings"
+    key: Mapped[str] = mapped_column(String(80), primary_key=True)
+    value: Mapped[str] = mapped_column(Text)
+
+
+class Database:
+    def __init__(self, url: str) -> None:
+        kwargs: dict[str, object] = {"future": True}
+        if url == "sqlite:///:memory:":
+            kwargs["connect_args"] = {"check_same_thread": False}
+            kwargs["poolclass"] = StaticPool
+        elif url.startswith("sqlite"):
+            kwargs["connect_args"] = {"check_same_thread": False}
+        self.engine: Engine = create_engine(url, **kwargs)
+        self.session_factory = sessionmaker(bind=self.engine, expire_on_commit=False, future=True)
+
+    def create_all(self) -> None:
+        Base.metadata.create_all(self.engine)
+
+    @contextmanager
+    def session(self) -> Iterator[Session]:
+        session = self.session_factory()
+        try:
+            yield session
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+
+class SQLAlchemyStore:
+    def __init__(self, database: Database) -> None:
+        self.db = database
+
+    def create_project(
+        self, project: Project, defect: SourceRevision, fixed: SourceRevision
+    ) -> Project:
+        with self.db.session() as session:
+            session.add(_project_row(project))
+            session.flush()
+            for revision in (defect, fixed):
+                session.add(_revision_row(revision))
+                session.flush()
+                for file in revision.files:
+                    session.add(
+                        SourceFileRow(
+                            revision_id=revision.id,
+                            path=file.path,
+                            content=file.content,
+                            sha256=file.sha256,
+                        )
+                    )
+        return project
+
+    def get_project(self, project_id: str) -> Project | None:
+        with self.db.session() as session:
+            row = session.get(ProjectRow, project_id)
+            return None if row is None else _project(row)
+
+    def list_projects(self) -> list[Project]:
+        with self.db.session() as session:
+            rows = session.scalars(select(ProjectRow).order_by(ProjectRow.created_at.desc())).all()
+            return [_project(row) for row in rows]
+
+    def get_revision(self, revision_id: str) -> SourceRevision | None:
+        with self.db.session() as session:
+            row = session.get(SourceRevisionRow, revision_id)
+            if row is None:
+                return None
+            files = session.scalars(
+                select(SourceFileRow)
+                .where(SourceFileRow.revision_id == revision_id)
+                .order_by(SourceFileRow.path)
+            ).all()
+            return _revision(row, files)
+
+    def list_revisions(self, project_id: str) -> list[SourceRevision]:
+        with self.db.session() as session:
+            rows = session.scalars(
+                select(SourceRevisionRow)
+                .where(SourceRevisionRow.project_id == project_id)
+                .order_by(SourceRevisionRow.created_at)
+            ).all()
+            return [self.get_revision(row.id) for row in rows if row.id]  # type: ignore[misc]
+
+    def add_behavior(self, behavior: BehaviorNode) -> BehaviorNode:
+        with self.db.session() as session:
+            session.add(
+                BehaviorRow(
+                    id=behavior.id,
+                    project_id=behavior.project_id,
+                    parent_id=behavior.parent_id,
+                    title=behavior.title,
+                    kind=behavior.kind,
+                    expected=behavior.expected,
+                    source_path=behavior.source_path,
+                    source_line=behavior.source_line,
+                    priority=behavior.priority,
+                    created_at=behavior.created_at,
+                )
+            )
+        return behavior
+
+    def get_behavior(self, behavior_id: str) -> BehaviorNode | None:
+        with self.db.session() as session:
+            row = session.get(BehaviorRow, behavior_id)
+            return None if row is None else _behavior(row)
+
+    def list_behaviors(self, project_id: str) -> list[BehaviorNode]:
+        with self.db.session() as session:
+            rows = session.scalars(
+                select(BehaviorRow)
+                .where(BehaviorRow.project_id == project_id)
+                .order_by(BehaviorRow.created_at)
+            ).all()
+            return [_behavior(row) for row in rows]
+
+    def create_case(self, case: TestCase, version: TestVersion, source_digest: str) -> TestCase:
+        with self.db.session() as session:
+            session.add(
+                TestCaseRow(
+                    id=case.id,
+                    project_id=case.project_id,
+                    behavior_id=case.behavior_id,
+                    name=case.name,
+                    current_version=case.current_version,
+                    status=case.status,
+                    created_at=case.created_at,
+                    updated_at=case.updated_at,
+                )
+            )
+            session.add(_version_row(version, source_digest))
+        return case
+
+    def get_case(self, case_id: str) -> TestCase | None:
+        with self.db.session() as session:
+            row = session.get(TestCaseRow, case_id)
+            return None if row is None else _case(row)
+
+    def list_cases(self, project_id: str) -> list[TestCase]:
+        with self.db.session() as session:
+            rows = session.scalars(
+                select(TestCaseRow)
+                .where(TestCaseRow.project_id == project_id)
+                .order_by(TestCaseRow.updated_at.desc())
+            ).all()
+            return [_case(row) for row in rows]
+
+    def list_versions(self, case_id: str) -> list[TestVersion]:
+        with self.db.session() as session:
+            rows = session.scalars(
+                select(TestVersionRow)
+                .where(TestVersionRow.case_id == case_id)
+                .order_by(TestVersionRow.version.desc())
+            ).all()
+            return [_version(row) for row in rows]
+
+    def get_version(self, version_id: str) -> TestVersion | None:
+        with self.db.session() as session:
+            row = session.get(TestVersionRow, version_id)
+            return None if row is None else _version(row)
+
+    def save_version(self, case_id: str, expected_version: int, version: TestVersion) -> TestCase:
+        try:
+            with self.db.session() as session:
+                row = session.get(TestCaseRow, case_id)
+                if row is None:
+                    raise ValidationError("test case not found")
+                if row.current_version != expected_version:
+                    raise VersionConflict(
+                        f"测试已被其他编辑更新（当前 v{row.current_version}，提交基于 v{expected_version}）"
+                    )
+                session.add(_version_row(version, version.source_digest))
+                row.current_version = version.version
+                row.updated_at = version.created_at
+                row.status = "draft"
+                session.flush()
+                return _case(row)
+        except IntegrityError as exc:
+            raise VersionConflict("该测试版本已存在，请刷新后重试") from exc
+
+    def set_case_status(self, case_id: str, status: str) -> None:
+        with self.db.session() as session:
+            row = session.get(TestCaseRow, case_id)
+            if row is not None:
+                row.status = status
+
+    def create_run(self, run: ValidationRun) -> tuple[ValidationRun, bool]:
+        try:
+            with self.db.session() as session:
+                session.add(_run_row(run))
+                session.flush()
+                for item in run.cases:
+                    session.add(
+                        RunCaseRow(
+                            run_id=run.id,
+                            nodeid=item.nodeid,
+                            status=item.status,
+                            message=item.message,
+                        )
+                    )
+            return run, True
+        except IntegrityError:
+            existing = self.get_run_by_key(run.run_key)
+            if existing is None:
+                raise
+            return existing, False
+
+    def get_run_by_key(self, run_key: str) -> ValidationRun | None:
+        with self.db.session() as session:
+            row = session.scalar(select(ValidationRunRow).where(ValidationRunRow.run_key == run_key))
+            return None if row is None else _run(row, self._cases_for(row.id))
+
+    def finish_run(self, run: ValidationRun) -> ValidationRun:
+        with self.db.session() as session:
+            row = session.get(ValidationRunRow, run.id)
+            if row is None:
+                raise ValidationError("run not found")
+            row.status = run.status
+            row.exit_code = run.exit_code
+            row.duration_ms = run.duration_ms
+            row.summary = run.summary
+            row.stdout = run.stdout
+            row.stderr = run.stderr
+            row.junit_xml = run.junit_xml
+            row.finished_at = run.finished_at
+            session.execute(delete(RunCaseRow).where(RunCaseRow.run_id == run.id))
+            for item in run.cases:
+                session.add(
+                    RunCaseRow(
+                        run_id=run.id,
+                        nodeid=item.nodeid,
+                        status=item.status,
+                        message=item.message,
+                    )
+                )
+        return run
+
+    def get_run(self, run_id: str) -> ValidationRun | None:
+        with self.db.session() as session:
+            row = session.get(ValidationRunRow, run_id)
+            return None if row is None else _run(row, self._cases_for(run_id))
+
+    def list_runs(self, project_id: str, case_id: str | None = None) -> list[ValidationRun]:
+        with self.db.session() as session:
+            query = select(ValidationRunRow).where(ValidationRunRow.project_id == project_id)
+            if case_id is not None:
+                query = query.where(ValidationRunRow.case_id == case_id)
+            rows = session.scalars(query.order_by(ValidationRunRow.created_at.desc())).all()
+            return [_run(row, self._cases_for(row.id)) for row in rows]
+
+    def create_assistant_task(self, task: AssistantTask) -> AssistantTask:
+        with self.db.session() as session:
+            session.add(_assistant_row(task))
+        return task
+
+    def update_assistant_task(self, task: AssistantTask) -> AssistantTask:
+        with self.db.session() as session:
+            row = session.get(AssistantTaskRow, task.id)
+            if row is None:
+                raise ValidationError("assistant task not found")
+            row.status = task.status
+            row.request_count = task.request_count
+            row.context_json = task.context_json
+            row.trace_json = task.trace_json
+            row.proposal_json = task.proposal_json
+            row.applied_version_id = task.applied_version_id
+        return task
+
+    def get_assistant_task(self, task_id: str) -> AssistantTask | None:
+        with self.db.session() as session:
+            row = session.get(AssistantTaskRow, task_id)
+            return None if row is None else _assistant(row)
+
+    def list_assistant_tasks(self, project_id: str) -> list[AssistantTask]:
+        with self.db.session() as session:
+            rows = session.scalars(
+                select(AssistantTaskRow)
+                .where(AssistantTaskRow.project_id == project_id)
+                .order_by(AssistantTaskRow.created_at.desc())
+            ).all()
+            return [_assistant(row) for row in rows]
+
+    def get_ai_config(self) -> AIConfig | None:
+        with self.db.session() as session:
+            row = session.get(AIConfigRow, "default")
+            return None if row is None else _ai_config(row)
+
+    def save_ai_config(self, config: AIConfig) -> AIConfig:
+        with self.db.session() as session:
+            row = session.get(AIConfigRow, "default")
+            if row is None:
+                row = AIConfigRow(
+                    id="default",
+                    base_url=config.base_url,
+                    model=config.model,
+                    encrypted_key=config.encrypted_key,
+                    verified_at=config.verified_at,
+                    updated_at=config.updated_at,
+                )
+                session.add(row)
+            else:
+                row.base_url = config.base_url
+                row.model = config.model
+                row.encrypted_key = config.encrypted_key
+                row.verified_at = config.verified_at
+                row.updated_at = config.updated_at
+        return config
+
+    def delete_ai_config(self) -> None:
+        with self.db.session() as session:
+            session.execute(delete(AIConfigRow))
+
+    def get_setting(self, key: str) -> str | None:
+        with self.db.session() as session:
+            row = session.get(SettingRow, key)
+            return None if row is None else row.value
+
+    def set_setting(self, key: str, value: str) -> None:
+        with self.db.session() as session:
+            row = session.get(SettingRow, key)
+            if row is None:
+                session.add(SettingRow(key=key, value=value))
+            else:
+                row.value = value
+
+    def _cases_for(self, run_id: str) -> tuple[RunCase, ...]:
+        with self.db.session() as session:
+            rows = session.scalars(
+                select(RunCaseRow)
+                .where(RunCaseRow.run_id == run_id)
+                .order_by(RunCaseRow.id)
+            ).all()
+            return tuple(RunCase(nodeid=row.nodeid, status=row.status, message=row.message) for row in rows)
+
+
+def _project(row: ProjectRow) -> Project:
+    return Project(
+        id=row.id,
+        name=row.name,
+        summary=row.summary,
+        contract=row.contract,
+        defect_revision_id=row.defect_revision_id,
+        fixed_revision_id=row.fixed_revision_id,
+        created_at=row.created_at,
+    )
+
+
+def _project_row(project: Project) -> ProjectRow:
+    return ProjectRow(
+        id=project.id,
+        name=project.name,
+        summary=project.summary,
+        contract=project.contract,
+        defect_revision_id=project.defect_revision_id,
+        fixed_revision_id=project.fixed_revision_id,
+        created_at=project.created_at,
+    )
+
+
+def _revision(row: SourceRevisionRow, files: Sequence[SourceFileRow]) -> SourceRevision:
+    return SourceRevision(
+        id=row.id,
+        project_id=row.project_id,
+        label=row.label,
+        digest=row.digest,
+        files=tuple(SourceFile(path=item.path, content=item.content, sha256=item.sha256) for item in files),
+        created_at=row.created_at,
+    )
+
+
+def _revision_row(revision: SourceRevision) -> SourceRevisionRow:
+    return SourceRevisionRow(
+        id=revision.id,
+        project_id=revision.project_id,
+        label=revision.label,
+        digest=revision.digest,
+        created_at=revision.created_at,
+    )
+
+
+def _behavior(row: BehaviorRow) -> BehaviorNode:
+    return BehaviorNode(
+        id=row.id,
+        project_id=row.project_id,
+        parent_id=row.parent_id,
+        title=row.title,
+        kind=row.kind,
+        expected=row.expected,
+        source_path=row.source_path,
+        source_line=row.source_line,
+        priority=row.priority,
+        created_at=row.created_at,
+    )
+
+
+def _case(row: TestCaseRow) -> TestCase:
+    return TestCase(
+        id=row.id,
+        project_id=row.project_id,
+        behavior_id=row.behavior_id,
+        name=row.name,
+        current_version=row.current_version,
+        status=row.status,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+def _version(row: TestVersionRow) -> TestVersion:
+    return TestVersion(
+        id=row.id,
+        case_id=row.case_id,
+        version=row.version,
+        content=row.content,
+        fixture_content=row.fixture_content,
+        repro_steps=row.repro_steps,
+        test_sha256=row.test_sha256,
+        source_digest=row.source_digest,
+        note=row.note,
+        created_at=row.created_at,
+    )
+
+
+def _version_row(version: TestVersion, source_digest: str) -> TestVersionRow:
+    return TestVersionRow(
+        id=version.id,
+        case_id=version.case_id,
+        version=version.version,
+        content=version.content,
+        fixture_content=version.fixture_content,
+        repro_steps=version.repro_steps,
+        test_sha256=version.test_sha256,
+        source_digest=source_digest,
+        note=version.note,
+        created_at=version.created_at,
+    )
+
+
+def _run(row: ValidationRunRow, cases: tuple[RunCase, ...]) -> ValidationRun:
+    return ValidationRun(
+        id=row.id,
+        project_id=row.project_id,
+        case_id=row.case_id,
+        version_id=row.version_id,
+        revision_id=row.revision_id,
+        mode=row.mode,
+        status=row.status,
+        command=row.command,
+        exit_code=row.exit_code,
+        duration_ms=row.duration_ms,
+        summary=row.summary,
+        stdout=row.stdout,
+        stderr=row.stderr,
+        junit_xml=row.junit_xml,
+        run_key=row.run_key,
+        created_at=row.created_at,
+        finished_at=row.finished_at,
+        cases=cases,
+    )
+
+
+def _run_row(run: ValidationRun) -> ValidationRunRow:
+    return ValidationRunRow(
+        id=run.id,
+        project_id=run.project_id,
+        case_id=run.case_id,
+        version_id=run.version_id,
+        revision_id=run.revision_id,
+        mode=run.mode,
+        status=run.status,
+        command=run.command,
+        exit_code=run.exit_code,
+        duration_ms=run.duration_ms,
+        summary=run.summary,
+        stdout=run.stdout,
+        stderr=run.stderr,
+        junit_xml=run.junit_xml,
+        run_key=run.run_key,
+        created_at=run.created_at,
+        finished_at=run.finished_at,
+    )
+
+
+def _assistant(row: AssistantTaskRow) -> AssistantTask:
+    return AssistantTask(
+        id=row.id,
+        project_id=row.project_id,
+        behavior_id=row.behavior_id,
+        revision_id=row.revision_id,
+        status=row.status,
+        request_count=row.request_count,
+        context_json=row.context_json,
+        trace_json=row.trace_json,
+        proposal_json=row.proposal_json,
+        applied_version_id=row.applied_version_id,
+        created_at=row.created_at,
+    )
+
+
+def _assistant_row(task: AssistantTask) -> AssistantTaskRow:
+    return AssistantTaskRow(
+        id=task.id,
+        project_id=task.project_id,
+        behavior_id=task.behavior_id,
+        revision_id=task.revision_id,
+        status=task.status,
+        request_count=task.request_count,
+        context_json=task.context_json,
+        trace_json=task.trace_json,
+        proposal_json=task.proposal_json,
+        applied_version_id=task.applied_version_id,
+        created_at=task.created_at,
+    )
+
+
+def _ai_config(row: AIConfigRow) -> AIConfig:
+    return AIConfig(
+        id=row.id,
+        base_url=row.base_url,
+        model=row.model,
+        encrypted_key=row.encrypted_key,
+        verified_at=row.verified_at,
+        updated_at=row.updated_at,
+    )

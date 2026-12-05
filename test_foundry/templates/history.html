@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block title %}{{ project.name }} · 历史{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <div class="eyebrow">History / immutable versions</div>
+    <h1>版本与运行差异</h1>
+    <p>{{ project.name }}。保存测试会生成新版本，不覆盖旧内容；同一源码快照和测试版本可以留下多条运行记录。</p>
+  </div>
+  <a class="button secondary" href="/app/projects/{{ project.id }}?case={{ selected_case.id }}">返回工作台</a>
+</div>
+
+{% if cases %}
+<div class="actions" style="margin-top:20px;">
+  {% for item in cases %}
+  <a class="button {% if item.id != selected_case.id %}secondary{% endif %}" href="/app/projects/{{ project.id }}/history?case={{ item.id }}">{{ item.name }} · v{{ item.current_version }}</a>
+  {% endfor %}
+</div>
+
+<div class="grid-2" style="margin-top:24px;">
+  <section class="panel">
+    <div class="panel-head" style="padding:0 0 12px;"><h2 style="font-size:1.2rem;">测试版本</h2><span class="mono-small">{{ versions|length }} versions</span></div>
+    {% for item in versions %}
+    <div style="padding:12px 0;border-bottom:1px solid var(--line);">
+      <div style="display:flex;justify-content:space-between;gap:12px;"><strong>v{{ item.version }}</strong><span class="mono-small">{{ item.created_at[:19]|replace('T',' ') }}</span></div>
+      <div class="mono-small" style="margin-top:4px;">{{ item.note }} · sha {{ item.test_sha256[:12] }}</div>
+      <div class="actions" style="margin-top:7px;">
+        <a class="small" href="/exports/cases/{{ selected_case.id }}/test.py?version={{ item.version }}">下载测试</a>
+        <a class="small" href="/app/projects/{{ project.id }}?case={{ selected_case.id }}&version={{ item.version }}">在工作台查看</a>
+      </div>
+    </div>
+    {% endfor %}
+  </section>
+
+  <section class="panel">
+    <div class="panel-head" style="padding:0 0 12px;"><h2 style="font-size:1.2rem;">运行时间线</h2><span class="mono-small">{{ runs|length }} runs</span></div>
+    {% for run in runs %}
+    <div style="padding:12px 0;border-bottom:1px solid var(--line);">
+      <div style="display:flex;justify-content:space-between;gap:12px;">
+        <a class="mono" style="font-size:.78rem;" href="/app/runs/{{ run.id }}">{{ run.mode|upper }} · {{ run.version_id[:8] }}</a>
+        <span class="status {{ run|status_tone }}">{{ run.status }}</span>
+      </div>
+      <div class="mono-small" style="margin-top:4px;">{{ run.created_at[:19]|replace('T',' ') }} · {{ run.duration_ms }} ms · exit {{ run.exit_code if run.exit_code is not none else '—' }}</div>
+      <p class="small" style="margin:4px 0 0;">{{ run.summary }}</p>
+    </div>
+    {% else %}
+    <p class="muted">还没有运行记录。</p>
+    {% endfor %}
+  </section>
+</div>
+
+<section style="margin-top:34px;">
+  <div style="display:flex;justify-content:space-between;gap:16px;align-items:end;flex-wrap:wrap;">
+    <div><div class="kicker">Diff</div><h2 style="margin-top:6px;">比较两个测试版本</h2></div>
+    <form method="get" action="/app/projects/{{ project.id }}/history" class="inline-form">
+      <input type="hidden" name="case" value="{{ selected_case.id }}">
+      <label class="mono-small" for="left">左</label>
+      <select id="left" name="left">{% for item in versions %}<option value="{{ item.version }}" {% if left and item.version == left.version %}selected{% endif %}>v{{ item.version }}</option>{% endfor %}</select>
+      <label class="mono-small" for="right">右</label>
+      <select id="right" name="right">{% for item in versions %}<option value="{{ item.version }}" {% if right and item.version == right.version %}selected{% endif %}>v{{ item.version }}</option>{% endfor %}</select>
+      <button type="submit" class="secondary">比较</button>
+    </form>
+  </div>
+  {% if diff %}
+  <pre class="diff">{% for line in diff %}{% if line.startswith('+++') or line.startswith('---') or line.startswith('@@') %}<span class="meta">{{ line }}</span>{% elif line.startswith('+') %}<span class="add">{{ line }}</span>{% elif line.startswith('-') %}<span class="del">{{ line }}</span>{% else %}<span>{{ line }}</span>{% endif %}
+{% endfor %}</pre>
+  {% else %}
+  <div class="empty"><strong>选择两个版本查看差异</strong><p class="muted">如果只保存了一个版本，先在编辑区生成 v2。</p></div>
+  {% endif %}
+</section>
+{% else %}
+<div class="empty" style="margin-top:24px;"><strong>这个项目还没有测试</strong><p class="muted">先在工作台建立测试版本。</p></div>
+{% endif %}
+{% endblock %}

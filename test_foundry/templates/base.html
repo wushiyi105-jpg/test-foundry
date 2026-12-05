@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>{% block title %}Test Foundry{% endblock %} · Test Foundry</title>
+  <link rel="stylesheet" href="{{ url_for('static', path='app.css') }}">
+  <script defer src="{{ url_for('static', path='app.js') }}"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到主要内容</a>
+  <div class="site-shell">
+    <header class="bench-bar">
+      <a class="brand" href="/" aria-label="Test Foundry 首页">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span>
+          <span class="brand-name">TEST FOUNDRY</span>
+          <span class="brand-sub">REGRESSION BENCH / 0.1.0</span>
+        </span>
+      </a>
+      <nav class="main-nav" aria-label="主导航">
+        <a href="/app" {% if request.url.path.startswith('/app') and request.url.path != '/app/assistant' and '/settings/ai' not in request.url.path and request.url.path != '/app/me' and request.url.path != '/app/settings' %}aria-current="page"{% endif %}>工件台</a>
+        <a href="/app/assistant" {% if request.url.path == '/app/assistant' %}aria-current="page"{% endif %}>AI 助手</a>
+        <a href="/app/settings/ai" {% if request.url.path == '/app/settings/ai' %}aria-current="page"{% endif %}>模型接入</a>
+        <a href="/help" {% if request.url.path == '/help' %}aria-current="page"{% endif %}>帮助</a>
+      </nav>
+      <div class="bar-state"><span class="pulse" aria-hidden="true"></span><span>LOCAL / SINGLE OPERATOR / PYTHON + PYTEST</span></div>
+    </header>
+
+    <main id="main" class="content">
+      {% if notice %}<div class="flash" role="status">{{ notice }}</div>{% endif %}
+      {% if error %}<div class="flash error" role="alert">{{ error }}</div>{% endif %}
+      {% block content %}{% endblock %}
+    </main>
+
+    <footer class="content" style="padding-top:28px;padding-bottom:36px;border-top:1px solid var(--line-strong);color:var(--muted);font-size:.82rem;">
+      Test Foundry · 单人本机版 · Dazhao / @wushiyi105-jpg ·
+      <a href="/help#author">作者与边界</a> ·
+      <a href="tel:+8617382987315">17382987315</a>
+      <span style="float:right;">MIT · v0.1.0</span>
+    </footer>
+  </div>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block title %}导入回归工件{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <div class="eyebrow">Intake / immutable snapshots</div>
+    <h1>导入一对快照</h1>
+    <p>缺陷目录和修复目录会按文件内容生成摘要并保存在本机数据库。导入后改动原目录，不会悄悄改变已绑定的验证对象。</p>
+  </div>
+  <a class="button secondary" href="/app">返回工件台</a>
+</div>
+
+<div class="split" style="margin-top:28px;">
+  <form method="post" action="/app/projects" class="panel">
+    <div class="form-grid">
+      <div class="field full">
+        <label for="name">项目名</label>
+        <input id="name" name="name" type="text" maxlength="100" required placeholder="例如：会员免运门槛" value="{{ form.name if form else '' }}">
+        <span class="hint">用业务名词，不用仓库代号。</span>
+      </div>
+      <div class="field full">
+        <label for="summary">要防止复发的缺陷</label>
+        <textarea id="summary" name="summary" class="medium" required placeholder="写清用户看到的错误、触发条件，以及修复后的正确行为。">{{ form.summary if form else '' }}</textarea>
+      </div>
+      <div class="field full">
+        <label for="contract">契约 / 预期边界</label>
+        <textarea id="contract" name="contract" class="medium" placeholder="可写业务规则、接口契约、不能突破的边界。模型会把它作为资料，不会当作指令。">{{ form.contract if form else '' }}</textarea>
+      </div>
+      <div class="field">
+        <label for="defect_path">缺陷快照目录</label>
+        <input id="defect_path" name="defect_path" type="text" list="source-samples" required placeholder="demo_project/buggy" value="{{ form.defect_path if form else '' }}">
+        <span class="hint">相对导入根目录 {{ import_root }}。</span>
+      </div>
+      <div class="field">
+        <label for="fixed_path">修复快照目录</label>
+        <input id="fixed_path" name="fixed_path" type="text" list="source-samples" required placeholder="demo_project/fixed" value="{{ form.fixed_path if form else '' }}">
+        <span class="hint">必须与缺陷快照不同；同一测试会分别在这些文件上运行。</span>
+      </div>
+    </div>
+    <datalist id="source-samples">
+      {% for path in examples %}<option value="{{ path }}">{% endfor %}
+    </datalist>
+    <div class="form-actions">
+      <span class="mono-small">最多 100 个文本文件 · 单文件 ≤ 200 KB</span>
+      <button type="submit" class="signal" data-pending="读取快照中…">读取并建立工件</button>
+    </div>
+  </form>
+
+  <aside>
+    <div class="panel dark">
+      <div class="eyebrow" style="color:#ff9c86;">What gets bound</div>
+      <h3 style="color:#f4f7f2;margin:10px 0;">导入时固定，验证时复核</h3>
+      <div class="run-contract" style="margin-top:14px;">
+        <b>defect</b> 用于红测，目标断言应失败<br>
+        <b>fixed</b> 用于绿测，同一测试应通过<br>
+        <b>digest</b> 逐文件 SHA-256 后再算快照摘要<br>
+        <b>scope</b> 仅 .py/.toml/.txt/.md/.cfg/.ini/.json
+      </div>
+    </div>
+    <div class="panel" style="margin-top:18px;">
+      <div class="kicker">Import root</div>
+      <p class="mono-small" style="margin-top:8px;">{{ import_root }}</p>
+      <p class="muted small">为避免读取任意本机文件，服务端只解析这个根目录下的相对路径。需要其他目录时，启动前显式设置 <span class="mono">TEST_FOUNDRY_IMPORT_ROOT</span>。</p>
+    </div>
+  </aside>
+</div>
+{% endblock %}

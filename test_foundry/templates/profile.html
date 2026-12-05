@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}个人与工作台{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><div class="eyebrow">Operator / local identity</div><h1>个人与工作台</h1><p>单人本机版没有登录。这里保存署名和本机工作台名称，用于导出与页面页脚；不会创建账户或团队权限。</p></div>
+  <a class="button secondary" href="/app">返回工件台</a>
+</div>
+
+<div class="split" style="margin-top:28px;">
+  <form method="post" action="/app/me" class="panel">
+    <div class="profile-card">
+      <div class="profile-mark" aria-hidden="true">{{ profile.name[:2]|upper }}</div>
+      <div>
+        <div class="field" style="margin-bottom:14px;"><label for="name">署名</label><input id="name" name="name" value="{{ profile.name }}" required></div>
+        <div class="field" style="margin-bottom:14px;"><label for="handle">GitHub / 联系标识</label><input id="handle" name="handle" value="{{ profile.handle }}"></div>
+        <div class="field" style="margin-bottom:14px;"><label for="phone">联系电话</label><input id="phone" name="phone" value="{{ profile.phone }}"></div>
+        <div class="field" style="margin-bottom:14px;"><label for="bench">工作台名称</label><input id="bench" name="bench" value="{{ profile.bench }}"></div>
+        <button type="submit">保存本机资料</button>
+      </div>
+    </div>
+  </form>
+
+  <aside>
+    <div class="panel">
+      <div class="kicker">Bench facts</div>
+      <div class="run-contract" style="background:#f1ecdf;color:var(--ink);border-color:var(--line);margin-top:12px;">
+        <div><b>mode</b> 单人 / 本机 / 无登录</div>
+        <div><b>projects</b> {{ counts.projects }}</div>
+        <div><b>tests</b> {{ counts.cases }}</div>
+        <div><b>runs</b> {{ counts.runs }}</div>
+        <div><b>database</b> {{ database_path }}</div>
+      </div>
+    </div>
+    <div class="panel" style="margin-top:18px;">
+      <h3>数据边界</h3>
+      <p class="muted small">项目、源码快照、测试版本和运行记录保存在本机 SQLite。API Key 单独加密保存。导出会包含源码摘要、测试内容和运行摘要；分享前请自行检查。</p>
+      <a class="button secondary" href="/help#data">查看数据说明</a>
+    </div>
+  </aside>
+</div>
+{% endblock %}
