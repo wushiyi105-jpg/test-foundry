@@ -145,7 +145,7 @@ def main() -> None:
             page.fill("#base_url", model.url)
             page.fill("#model", "synthetic-model")
             page.fill("#api_key", API_SECRET)
-            page.get_by_role("button", name="保存配置").click()
+            page.get_by_role("button", name="保存配置", exact=True).click()
             page.wait_for_selector("text=配置已保存")
             screenshots.append(shot(page, "05-ai-settings-saved-1280.png"))
             page.get_by_role("button", name="测试当前配置").click()
