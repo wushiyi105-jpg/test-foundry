@@ -67,6 +67,22 @@ def audit_layout(page: Page, label: str) -> dict[str, object]:
             htmlScrollWidth: doc.scrollWidth,
             bodyScrollWidth: body.scrollWidth,
             clientWidth: doc.clientWidth,
+            offenders: [...document.querySelectorAll('body *')]
+              .map((el) => {
+                const r = el.getBoundingClientRect();
+                return {
+                  tag: el.tagName,
+                  cls: String(el.className || '').slice(0, 80),
+                  left: Math.round(r.left),
+                  right: Math.round(r.right),
+                  width: Math.round(r.width),
+                  scrollWidth: el.scrollWidth,
+                  clientWidth: el.clientWidth,
+                };
+              })
+              .filter((item) => item.right > window.innerWidth + 1 || item.left < -1)
+              .sort((a, b) => b.right - a.right)
+              .slice(0, 8),
           };
         }"""
     )
