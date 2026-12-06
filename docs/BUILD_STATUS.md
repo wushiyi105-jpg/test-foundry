@@ -46,10 +46,10 @@ documentation commit's same-SHA run as the release gate.
 
 - No real third-party model endpoint or real user key was used in acceptance.
 - The runner remains a resource-limited subprocess, **not a security sandbox**, and does not isolate the network. pytest may build a full `longrepr` before the plugin receives the report; that internal construction is not controlled by the budget.
-- No team login, multi-tenant permissions or production hosted execution exists in 0.1.3.
+- No team login, multi-tenant permissions or production hosted execution exists in 0.1.4.
 - The author is Dazhao per the build instruction; the user's global preference says shiyi for all works. This conflict is recorded rather than silently resolved.
 
 ## Next gate
 
-Tag the exact verified commit as `v0.1.3` and publish release notes after the same-SHA CI run is green.
+Tag the exact verified commit as `v0.1.4` and publish release notes after the same-SHA CI run is green.
 Do not move an existing tag or reuse a version for later changes.

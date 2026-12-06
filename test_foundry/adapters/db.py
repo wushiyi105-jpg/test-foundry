@@ -5,6 +5,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
+from typing import Any
 
 from sqlalchemy import (
     Integer,
@@ -33,6 +34,7 @@ from test_foundry.domain.records import (
     AIConfig,
     AssistantRequestAuthorization,
     AssistantTask,
+    AssistantValidationAuthorization,
     BehaviorNode,
     Project,
     RunCase,
@@ -726,6 +728,235 @@ class SQLAlchemyStore:
             return AssistantRequestAuthorization(
                 True, "ok", next_count, current_generation
             )
+
+    def authorize_assistant_validation(
+        self,
+        task_id: str,
+        *,
+        expected_generation: str,
+        case_id: str,
+        version_id: str,
+        case_version: int,
+        test_sha256: str,
+        expected_revision_id: str,
+        expected_revision_digest: str,
+        mode: str,
+        run_id: str,
+        max_runs: int,
+    ) -> AssistantValidationAuthorization:
+        """Reserve validation budget and bind the exact case/version/revision.
+
+        The update is conditional on the exact prior trace, running status and
+        config generation, so a cancel, config change or another validation
+        cannot both win.  A reservation consumes budget even if the runner later
+        rejects the target at its own preflight boundary.
+        """
+        with self.db.immediate_session() as session:
+            task = session.get(AssistantTaskRow, task_id)
+            if task is None:
+                return AssistantValidationAuthorization(False, "not_found", 0, "[]", 0)
+            if task.status != "running":
+                return AssistantValidationAuthorization(
+                    False, "cancelled", 0, task.trace_json, 0
+                )
+            if task.config_generation != expected_generation:
+                return AssistantValidationAuthorization(
+                    False, "config_changed", 0, task.trace_json, 0
+                )
+            trace = json.loads(task.trace_json or "[]")
+            if not isinstance(trace, list):
+                trace = []
+            entries = [
+                item
+                for item in trace
+                if isinstance(item, dict)
+                and item.get("type") in {"validation_reserved", "validation_started", "validation"}
+            ]
+            for item in entries:
+                raw_args = item.get("arguments")
+                args: dict[Any, Any] = raw_args if isinstance(raw_args, dict) else {}
+                if (
+                    str(args.get("case_id", "")) == case_id
+                    and str(args.get("version_id", "")) == version_id
+                    and str(args.get("mode", "")) == mode
+                ):
+                    return AssistantValidationAuthorization(
+                        False,
+                        "duplicate",
+                        int(item.get("step", 0)),
+                        task.trace_json,
+                        len(entries),
+                        str(item.get("run_id", "")) or None,
+                    )
+            if len(entries) >= max_runs:
+                return AssistantValidationAuthorization(
+                    False, "budget", 0, task.trace_json, len(entries)
+                )
+            case = session.get(TestCaseRow, case_id)
+            version = session.get(TestVersionRow, version_id)
+            project = session.get(ProjectRow, task.project_id)
+            revision = session.get(SourceRevisionRow, expected_revision_id)
+            if (
+                case is None
+                or version is None
+                or project is None
+                or revision is None
+                or case.project_id != task.project_id
+                or version.case_id != case.id
+                or version.version != case_version
+                or case.current_version != case_version
+                or version.test_sha256 != test_sha256
+                or revision.project_id != task.project_id
+                or revision.digest != expected_revision_digest
+            ):
+                return AssistantValidationAuthorization(
+                    False, "invalid_target", 0, task.trace_json, len(entries)
+                )
+            step = max(
+                [int(item.get("step", 0)) for item in trace if isinstance(item, dict)] or [0]
+            ) + 1
+            trace.append(
+                {
+                    "step": step,
+                    "type": "validation_reserved",
+                    "tool": "validate_candidate",
+                    "arguments": {
+                        "case_id": case_id,
+                        "version_id": version_id,
+                        "mode": mode,
+                    },
+                    "run_id": run_id,
+                    "status": "reserved",
+                    "started_at": datetime.now(timezone.utc).isoformat(),
+                }
+            )
+            new_trace = json.dumps(trace, ensure_ascii=False)
+            result = session.execute(
+                update(AssistantTaskRow)
+                .where(
+                    AssistantTaskRow.id == task_id,
+                    AssistantTaskRow.status == "running",
+                    AssistantTaskRow.config_generation == task.config_generation,
+                    AssistantTaskRow.trace_json == task.trace_json,
+                )
+                .values(trace_json=new_trace)
+            )
+            if int(getattr(result, "rowcount", 0) or 0) != 1:
+                return AssistantValidationAuthorization(
+                    False, "state_changed", 0, task.trace_json, len(entries)
+                )
+            return AssistantValidationAuthorization(
+                True, "ok", step, new_trace, len(entries) + 1, run_id
+            )
+
+    def mark_assistant_validation_started(
+        self, task_id: str, *, step: int, run_id: str
+    ) -> AssistantTask:
+        """Persist the actual run id before the runner starts.
+
+        The reservation remains counted.  A cancel that already committed makes
+        the conditional update a no-op, and the caller must not start the run.
+        """
+        for _ in range(3):
+            with self.db.immediate_session() as session:
+                task = session.get(AssistantTaskRow, task_id)
+                if task is None:
+                    raise ValidationError("assistant task not found")
+                trace = json.loads(task.trace_json or "[]")
+                if not isinstance(trace, list):
+                    trace = []
+                found = None
+                for item in trace:
+                    if (
+                        isinstance(item, dict)
+                        and int(item.get("step", 0)) == step
+                        and item.get("type") in {"validation_reserved", "validation_started"}
+                    ):
+                        found = item
+                        break
+                if found is None:
+                    return _assistant(task)
+                if found.get("type") == "validation_started" and str(found.get("run_id", "")) == run_id:
+                    return _assistant(task)
+                found["type"] = "validation_started"
+                found["run_id"] = run_id
+                found["status"] = "running"
+                new_trace = json.dumps(trace, ensure_ascii=False)
+                result = session.execute(
+                    update(AssistantTaskRow)
+                    .where(
+                        AssistantTaskRow.id == task_id,
+                        AssistantTaskRow.status == "running",
+                        AssistantTaskRow.trace_json == task.trace_json,
+                    )
+                    .values(trace_json=new_trace)
+                )
+                if int(getattr(result, "rowcount", 0) or 0) == 1:
+                    row = session.get(AssistantTaskRow, task_id)
+                    return _assistant(row) if row is not None else _assistant(task)
+        found_task = self.get_assistant_task(task_id)
+        if found_task is None:
+            raise ValidationError("assistant task not found")
+        return found_task
+
+    def complete_assistant_validation(
+        self,
+        task_id: str,
+        *,
+        step: int,
+        run_id: str,
+        observation: dict[str, Any],
+    ) -> AssistantTask:
+        """Replace the reservation with the terminal observation.
+
+        This intentionally does not require ``status='running'``: if the user
+        cancels while a started run is finishing, the result must still be
+        visible, but the cancelled status is never overwritten.
+        """
+        for _ in range(4):
+            with self.db.immediate_session() as session:
+                task = session.get(AssistantTaskRow, task_id)
+                if task is None:
+                    raise ValidationError("assistant task not found")
+                trace = json.loads(task.trace_json or "[]")
+                if not isinstance(trace, list):
+                    trace = []
+                found = None
+                for item in trace:
+                    if (
+                        isinstance(item, dict)
+                        and int(item.get("step", 0)) == step
+                        and item.get("type") in {
+                            "validation_reserved",
+                            "validation_started",
+                            "validation",
+                        }
+                    ):
+                        found = item
+                        break
+                if found is None:
+                    return _assistant(task)
+                found["type"] = "validation"
+                found["run_id"] = run_id
+                found["status"] = str(observation.get("status", ""))[:80]
+                found["observation"] = observation
+                found["finished_at"] = datetime.now(timezone.utc).isoformat()
+                new_trace = json.dumps(trace, ensure_ascii=False)
+                result = session.execute(
+                    update(AssistantTaskRow)
+                    .where(
+                        AssistantTaskRow.id == task_id,
+                        AssistantTaskRow.trace_json == task.trace_json,
+                    )
+                    .values(trace_json=new_trace)
+                )
+                if int(getattr(result, "rowcount", 0) or 0) == 1:
+                    row = session.get(AssistantTaskRow, task_id)
+                    return _assistant(row) if row is not None else _assistant(task)
+        current = self.get_assistant_task(task_id)
+        if current is None:
+            raise ValidationError("assistant task not found")
+        return current
 
     def cancel_assistant_task(self, task_id: str) -> bool:
         with self.db.session() as session:

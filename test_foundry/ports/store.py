@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Protocol
+from typing import Any, Protocol
 
 from test_foundry.domain.records import (
     AIConfig,
@@ -78,6 +78,30 @@ class Store(Protocol):
     ) -> AssistantTask: ...
 
     def claim_assistant_task(self, task_id: str) -> tuple[AssistantTask | None, bool]: ...
+
+    def authorize_assistant_validation(
+        self,
+        task_id: str,
+        *,
+        expected_generation: str,
+        case_id: str,
+        version_id: str,
+        case_version: int,
+        test_sha256: str,
+        expected_revision_id: str,
+        expected_revision_digest: str,
+        mode: str,
+        run_id: str,
+        max_runs: int,
+    ) -> Any: ...
+
+    def mark_assistant_validation_started(
+        self, task_id: str, *, step: int, run_id: str
+    ) -> AssistantTask: ...
+
+    def complete_assistant_validation(
+        self, task_id: str, *, step: int, run_id: str, observation: dict[str, Any]
+    ) -> AssistantTask: ...
 
     def authorize_assistant_request(
         self,

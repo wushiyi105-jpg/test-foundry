@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.4 — 2026-12-06
+
+- TF-O3a: assistant cancellation now closes the model-return-to-tool window; the returned tool is checked against the live task, and validated tools re-check running state before and after the atomic reservation.
+- TF-O3a: target version id/digest, both snapshot digests, mode, run budget, timeout, command, write scope and network policy are bound at preparation and revalidated in the store transaction. Reservations are idempotent per mode and budget-charged atomically.
+- TF-O3a: validation trace entries (`validation_reserved`, `validation_started`, terminal `validation`) are persisted at each stage, so cancellation or interruption after start leaves a durable run id and terminal writes remain idempotent.
+- TF-O4: confirmation page now shows the exact target test version and SHA-256, red/green snapshot digests, budget, timeout, command, write scope and network policy.
+- Version and evidence labels move to `0.1.4`; `v0.1.0`–`v0.1.3` stay at their original commits.
+
 ## 0.1.3 — 2026-12-06
 
 - TF-O1: generated tests now live in a fresh `tests/__tf_generated_<run>/` namespace. Existing `tests/test_regression.py`, `tests/conftest.py` and project fixtures are preserved; parent fixtures remain discoverable. The runner never calls `tests_dir.mkdir()` on an existing directory.

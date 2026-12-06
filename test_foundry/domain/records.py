@@ -128,6 +128,16 @@ class AssistantRequestAuthorization:
 
 
 @dataclass(frozen=True)
+class AssistantValidationAuthorization:
+    allowed: bool
+    reason: str
+    step: int
+    trace_json: str
+    validation_count: int
+    run_id: str | None = None
+
+
+@dataclass(frozen=True)
 class AIConfig:
     id: str
     base_url: str

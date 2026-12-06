@@ -17,7 +17,13 @@ from test_foundry.domain.quality import (
     validate_fixture,
     validate_python_test,
 )
-from test_foundry.domain.records import AIConfig, AssistantTask, TestCase, TestVersion
+from test_foundry.domain.records import (
+    AIConfig,
+    AssistantTask,
+    AssistantValidationAuthorization,
+    TestCase,
+    TestVersion,
+)
 from test_foundry.ports.services import ModelClient
 from test_foundry.ports.store import Store
 
@@ -96,6 +102,10 @@ class AssistantService:
         target_case = self.store.get_case(target_case_id) if target_case_id else None
         if target_case is not None and target_case.project_id != project_id:
             raise ValidationError("目标测试不属于该项目")
+        target_version = None
+        if target_case is not None:
+            versions = self.store.list_versions(target_case.id)
+            target_version = versions[0] if versions else None
         selected = self._selected_source(behavior.source_path, revision.files)
         excerpt = self._numbered_excerpt(selected, behavior.source_line - 4, behavior.source_line + 24)
         context: dict[str, Any] = {
@@ -126,15 +136,13 @@ class AssistantService:
                     "id": target_case.id,
                     "name": target_case.name,
                     "base_version": target_case.current_version,
-                    "version_id": (
-                        self.store.list_versions(target_case.id)[0].id
-                        if self.store.list_versions(target_case.id)
-                        else None
-                    ),
+                    "version_id": target_version.id if target_version else None,
+                    "test_sha256": target_version.test_sha256 if target_version else None,
                 }
             ),
             "scope_note": "仅发送所选项目、所选行为、缺陷快照文件清单及引用行段；不发送 Key 或未选文件正文。",
             "validation_authorized": bool(validation_authorized),
+            "validation_plan": self._validation_plan(project, target_case, target_version),
             "validation_scope": (
                 "允许助手在本次规划中调用 validate_candidate，对已存在且已应用的目标测试执行红/绿验证；"
                 "最多 2 次，只能选择红或绿快照，不能传入 shell、命令、URL 或任意源码。"
@@ -183,6 +191,11 @@ class AssistantService:
                 request_count, client = self._begin_request(task, trace)
                 task = replace(task, request_count=request_count)
                 plan = client.complete_json(messages=messages, schema_name="plan_step")
+                current = self.store.get_assistant_task(task.id)
+                if current is None or current.status != "running":
+                    raise AssistantCancelled(
+                        "任务已取消或不再处于运行状态；未执行模型返回的工具"
+                    )
                 action = str(plan.get("action", ""))
                 if action == "finish":
                     trace.append(
@@ -201,25 +214,39 @@ class AssistantService:
                 if tool not in ALLOWED_TOOLS or not isinstance(arguments, dict):
                     raise ValidationError("模型请求了未登记的工具或参数")
                 observation = self._run_tool(
-                    tool, arguments, context, task_id=task.id, trace=trace
+                    tool,
+                    arguments,
+                    context,
+                    task_id=task.id,
+                    trace=trace,
+                    step=step,
                 )
-                entry_type = (
-                    "validation"
-                    if tool == "validate_candidate"
-                    and isinstance(observation, dict)
-                    and observation.get("executed") is True
-                    else "tool"
-                )
-                trace.append(
-                    {
-                        "step": step,
-                        "type": entry_type,
-                        "tool": tool,
-                        "arguments": arguments,
-                        "rationale": str(plan.get("reason", ""))[:500],
-                        "observation": observation,
-                    }
-                )
+                recorded = False
+                if isinstance(observation, dict):
+                    recorded = bool(observation.pop("_trace_recorded", False))
+                if not recorded:
+                    entry_type = (
+                        "validation"
+                        if tool == "validate_candidate"
+                        and isinstance(observation, dict)
+                        and observation.get("executed") is True
+                        else "tool"
+                    )
+                    trace.append(
+                        {
+                            "step": step,
+                            "type": entry_type,
+                            "tool": tool,
+                            "arguments": arguments,
+                            "rationale": str(plan.get("reason", ""))[:500],
+                            "observation": observation,
+                        }
+                    )
+                else:
+                    for item in trace:
+                        if isinstance(item, dict) and int(item.get("step", 0)) == step:
+                            item["rationale"] = str(plan.get("reason", ""))[:500]
+                            break
                 messages.append({"role": "assistant", "content": json.dumps(plan, ensure_ascii=False)})
                 messages.append(
                     {
@@ -246,6 +273,9 @@ class AssistantService:
             proposal = client.complete_json(
                 messages=generation_messages, schema_name="test_proposal"
             )
+            current = self.store.get_assistant_task(task.id)
+            if current is None or current.status != "running":
+                raise AssistantCancelled("任务已取消；候选未保存")
             clean = self._validate_proposal(proposal, context)
             finished = replace(
                 task,
@@ -398,7 +428,32 @@ class AssistantService:
             "source_excerpt": context["source_excerpt"],
             "scope_note": context["scope_note"],
             "validation_authorized": bool(context.get("validation_authorized", False)),
+            "validation_plan": context.get("validation_plan") or {},
             "validation_scope": context.get("validation_scope", "未授权受控验证。"),
+        }
+
+    def _validation_plan(self, project: Any, case: Any, version: Any) -> dict[str, Any] | None:
+        if case is None or version is None:
+            return None
+        red = self.store.get_revision(project.defect_revision_id)
+        green = self.store.get_revision(project.fixed_revision_id)
+        runner = getattr(self.validation_service, "runner", None) if self.validation_service else None
+        command = getattr(runner, "command", "python -m pytest（受控 runner）")
+        return {
+            "case_id": case.id,
+            "case_name": case.name,
+            "version_id": version.id,
+            "version": version.version,
+            "test_sha256": version.test_sha256,
+            "red_revision_id": project.defect_revision_id,
+            "red_revision_digest": red.digest if red else "—",
+            "green_revision_id": project.fixed_revision_id,
+            "green_revision_digest": green.digest if green else "—",
+            "max_runs": self.settings.max_validation_runs,
+            "command": str(command)[:500],
+            "timeout_seconds": self.settings.run_timeout_seconds,
+            "write_scope": "临时工作区；只写生成测试与 fixture，不写项目源码",
+            "network": "受控 runner 不访问模型或外网",
         }
 
     def _selected_source(self, path: str, files: tuple[Any, ...]) -> str:
@@ -421,6 +476,7 @@ class AssistantService:
         *,
         task_id: str,
         trace: list[dict[str, Any]],
+        step: int,
     ) -> Any:
         if tool == "read_behavior":
             return context["behavior"]
@@ -465,7 +521,9 @@ class AssistantService:
                     }
             raise ValidationError("模型请求读取未授权文件")
         if tool == "validate_candidate":
-            return self._run_validation(arguments, context, task_id=task_id, trace=trace)
+            return self._run_validation(
+                arguments, context, task_id=task_id, trace=trace, step=step
+            )
         raise ValidationError("未登记的工具")
 
     def _run_validation(
@@ -475,13 +533,16 @@ class AssistantService:
         *,
         task_id: str,
         trace: list[dict[str, Any]],
+        step: int,
     ) -> dict[str, Any]:
         """Run one user-authorized, bounded validation of a stored test version.
 
-        The model can select only a case, its current version and red/green. It
-        cannot pass a command, URL, source text or shell. The normal service
-        applies the existing target binding, snapshot binding and idempotent
-        run key; the result is returned as a trace observation.
+        The store reserves the budget and binds case/version/test digest/revision
+        digest in one conditional transaction.  Cancel or a config change before
+        that transaction wins means no runner starts.  After the reservation we
+        re-check the task, persist the preallocated run id, then call the
+        controlled service; terminal state is written back to the same trace
+        entry so a crash still leaves a visible start record.
         """
         if not context.get("validation_authorized"):
             return {
@@ -505,14 +566,6 @@ class AssistantService:
                 "status": "unavailable",
                 "reason": "当前运行未注入验证服务；未运行任何 pytest。",
             }
-        used = sum(1 for item in trace if item.get("type") == "validation")
-        if used >= self.settings.max_validation_runs:
-            return {
-                "executed": False,
-                "allowed": False,
-                "status": "budget",
-                "reason": f"本次任务最多运行 {self.settings.max_validation_runs} 次受控验证，预算已用尽。",
-            }
         case_id = str(arguments.get("case_id", "")).strip()
         version_id = str(arguments.get("version_id", "")).strip()
         mode = str(arguments.get("mode", "")).strip()
@@ -532,36 +585,140 @@ class AssistantService:
             }
         if case.project_id != project.id or version.case_id != case.id:
             raise ValidationError("受控验证的测试版本不属于当前项目")
-        expected_revision = (
+        expected_revision_id = (
             project.defect_revision_id if mode == "red" else project.fixed_revision_id
         )
+        expected_revision = self.store.get_revision(expected_revision_id)
+        if expected_revision is None:
+            return {
+                "executed": False,
+                "allowed": False,
+                "status": "unavailable",
+                "reason": "红/绿验证所需的源码快照不存在。",
+            }
+        _, generation = self._config_snapshot()
+        run_id = str(uuid.uuid4())
+        authorization: AssistantValidationAuthorization = self.store.authorize_assistant_validation(
+            task_id,
+            expected_generation=generation,
+            case_id=case.id,
+            version_id=version.id,
+            case_version=case.current_version,
+            test_sha256=version.test_sha256,
+            expected_revision_id=expected_revision_id,
+            expected_revision_digest=expected_revision.digest,
+            mode=mode,
+            run_id=run_id,
+            max_runs=self.settings.max_validation_runs,
+        )
+        if not authorization.allowed:
+            if authorization.reason == "config_changed":
+                raise ConfigChanged("模型配置已更改；受控验证未启动")
+            if authorization.reason == "cancelled":
+                raise AssistantCancelled("任务已取消；受控验证未启动")
+            if authorization.reason == "budget":
+                return {
+                    "executed": False,
+                    "allowed": False,
+                    "status": "budget",
+                    "reason": f"本次任务最多运行 {self.settings.max_validation_runs} 次受控验证，预算已用尽。",
+                }
+            if authorization.reason == "duplicate":
+                return {
+                    "executed": False,
+                    "allowed": True,
+                    "status": "duplicate",
+                    "run_id": authorization.run_id,
+                    "reason": "同一目标版本与模式已经启动过；不会重复运行。",
+                }
+            return {
+                "executed": False,
+                "allowed": True,
+                "status": "rejected",
+                "reason": "受控验证的目标版本、摘要或源码快照已变化；请重新确认。",
+            }
+        # Reflect the reservation immediately so later request trace writes do
+        # not lose the budget evidence.
+        trace.clear()
+        trace.extend(json.loads(authorization.trace_json))
+
+        current = self.store.get_assistant_task(task_id)
+        if current is None or current.status != "running":
+            observation = {
+                "executed": False,
+                "allowed": True,
+                "status": "cancelled",
+                "reason": "取消先于验证启动；未运行 pytest。",
+                "run_id": run_id,
+            }
+            saved = self.store.complete_assistant_validation(
+                task_id, step=authorization.step, run_id=run_id, observation=observation
+            )
+            self._replace_trace_from(trace, saved)
+            observation["_trace_recorded"] = True
+            return observation
+
+        marked = self.store.mark_assistant_validation_started(
+            task_id, step=authorization.step, run_id=run_id
+        )
+        self._replace_trace_from(trace, marked)
+        if marked.status != "running":
+            observation = {
+                "executed": False,
+                "allowed": True,
+                "status": "cancelled",
+                "reason": "取消先于验证启动；未运行 pytest。",
+                "run_id": run_id,
+            }
+            saved = self.store.complete_assistant_validation(
+                task_id, step=authorization.step, run_id=run_id, observation=observation
+            )
+            self._replace_trace_from(trace, saved)
+            observation["_trace_recorded"] = True
+            return observation
+
         binding = sha256_text(f"{task_id}:{case.id}:{version.id}")[:24]
         try:
             run, _created = self.validation_service.start_run(
                 project_id=project.id,
                 case_id=case.id,
                 version_id=version.id,
-                revision_id=expected_revision,
+                revision_id=expected_revision_id,
                 mode=mode,
                 run_key=f"assistant:{binding}:{mode}",
                 expected_case_version=case.current_version,
                 expected_test_sha256=version.test_sha256,
+                run_id=run_id,
             )
         except ValidationError as exc:
-            return {
+            observation = {
                 "executed": False,
                 "allowed": True,
                 "status": "rejected",
                 "reason": str(exc)[:1000],
+                "run_id": run_id,
             }
+            saved = self.store.complete_assistant_validation(
+                task_id, step=authorization.step, run_id=run_id, observation=observation
+            )
+            self._replace_trace_from(trace, saved)
+            observation["_trace_recorded"] = True
+            return observation
         except Exception as exc:  # pragma: no cover - defensive execution boundary
-            return {
+            observation = {
                 "executed": False,
                 "allowed": True,
                 "status": "error",
                 "reason": f"{type(exc).__name__}: {str(exc)[:800]}",
+                "run_id": run_id,
             }
-        return {
+            saved = self.store.complete_assistant_validation(
+                task_id, step=authorization.step, run_id=run_id, observation=observation
+            )
+            self._replace_trace_from(trace, saved)
+            observation["_trace_recorded"] = True
+            return observation
+        observation = {
             "executed": True,
             "allowed": True,
             "run_id": run.id,
@@ -582,6 +739,18 @@ class AssistantService:
             ],
             "source": f"validation_run:{run.id}",
         }
+        saved = self.store.complete_assistant_validation(
+            task_id, step=authorization.step, run_id=run.id, observation=observation
+        )
+        self._replace_trace_from(trace, saved)
+        observation["_trace_recorded"] = True
+        return observation
+
+    def _replace_trace_from(self, trace: list[dict[str, Any]], task: AssistantTask) -> None:
+        loaded = json.loads(task.trace_json or "[]")
+        if isinstance(loaded, list):
+            trace.clear()
+            trace.extend(loaded)
 
     def _validate_proposal(self, proposal: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         required = {"judgment", "explanation", "generated", "plan"}

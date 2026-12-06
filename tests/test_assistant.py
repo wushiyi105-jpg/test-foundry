@@ -702,3 +702,351 @@ def test_validation_observation_changes_follow_up_tool(service):
     assert [item["type"] for item in trace] == ["validation", "tool", "finish"]
     assert trace[0]["observation"]["status"] == "unexpected_pass"
     assert trace[1]["tool"] == "read_source_span"
+
+
+def test_confirmation_preview_includes_version_digests_command_and_limits(service):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    case = add_case(service, project, behavior.id)
+    assistant = make_assistant(service, ScriptedModel([]))
+    task = assistant.prepare_task(
+        project_id=project.id,
+        behavior_id=behavior.id,
+        revision_id=project.defect_revision_id,
+        target_case_id=case.id,
+        validation_authorized=True,
+    )
+    preview = assistant.preview(task)
+    plan = preview["validation_plan"]
+    version = service.store.list_versions(case.id)[0]
+    assert plan["case_id"] == case.id
+    assert plan["version_id"] == version.id
+    assert plan["version"] == case.current_version
+    assert plan["test_sha256"] == version.test_sha256
+    assert plan["red_revision_digest"]
+    assert plan["green_revision_digest"]
+    assert plan["max_runs"] == service.settings.max_validation_runs
+    assert plan["timeout_seconds"] == service.settings.run_timeout_seconds
+    assert "pytest" in plan["command"]
+    assert "不写项目源码" in plan["write_scope"]
+
+
+def test_cancel_during_plan_call_prevents_the_returned_tool(service):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    holder: dict[str, object] = {}
+
+    class CancellingPlanModel:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def complete_json(self, *, messages, schema_name):
+            self.calls += 1
+            holder["assistant"].cancel_task(holder["task"].id)  # type: ignore[union-attr]
+            return plan_tool("read_behavior")
+
+    assistant = make_assistant(service, CancellingPlanModel())
+    task = assistant.prepare_task(
+        project_id=project.id,
+        behavior_id=behavior.id,
+        revision_id=project.defect_revision_id,
+    )
+    holder.update(assistant=assistant, task=task)
+    with pytest.raises(ValidationError, match="取消"):
+        assistant.execute_task(task.id)
+    saved = service.store.get_assistant_task(task.id)
+    assert saved.status == "cancelled"
+    assert saved.trace_json == "[]"
+
+
+def test_cancel_during_plan_call_prevents_authorized_validation(service):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    case = add_case(service, project, behavior.id)
+    version_id = service.store.list_versions(case.id)[0].id
+    fake = FakeValidationService()
+    holder: dict[str, object] = {}
+
+    class CancellingPlanModel:
+        def complete_json(self, *, messages, schema_name):
+            holder["assistant"].cancel_task(holder["task"].id)  # type: ignore[union-attr]
+            return plan_tool(
+                "validate_candidate",
+                {"case_id": case.id, "version_id": version_id, "mode": "red"},
+            )
+
+    assistant = make_assistant(service, CancellingPlanModel())
+    assistant.validation_service = fake
+    task = assistant.prepare_task(
+        project_id=project.id,
+        behavior_id=behavior.id,
+        revision_id=project.defect_revision_id,
+        target_case_id=case.id,
+        validation_authorized=True,
+    )
+    holder.update(assistant=assistant, task=task)
+    with pytest.raises(ValidationError, match="取消"):
+        assistant.execute_task(task.id)
+    assert fake.calls == []
+    assert service.store.get_assistant_task(task.id).status == "cancelled"
+
+
+def test_cancel_between_reservation_and_start_prevents_runner(service, monkeypatch):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    case = add_case(service, project, behavior.id)
+    version_id = service.store.list_versions(case.id)[0].id
+    fake = FakeValidationService()
+    assistant = make_assistant(
+        service,
+        ScriptedModel(
+            [
+                plan_tool(
+                    "validate_candidate",
+                    {"case_id": case.id, "version_id": version_id, "mode": "red"},
+                ),
+                {"action": "finish", "reason": "cancelled"},
+                json.loads(json.dumps(PROPOSAL)),
+            ]
+        ),
+    )
+    assistant.validation_service = fake
+    task = assistant.prepare_task(
+        project_id=project.id,
+        behavior_id=behavior.id,
+        revision_id=project.defect_revision_id,
+        target_case_id=case.id,
+        validation_authorized=True,
+    )
+    original_mark = service.store.mark_assistant_validation_started
+
+    def mark_then_cancel(task_id: str, *, step: int, run_id: str):
+        assistant.cancel_task(task_id)
+        return original_mark(task_id, step=step, run_id=run_id)
+
+    monkeypatch.setattr(service.store, "mark_assistant_validation_started", mark_then_cancel)
+    with pytest.raises(ValidationError, match="取消"):
+        assistant.execute_task(task.id)
+    assert fake.calls == []
+    saved = service.store.get_assistant_task(task.id)
+    trace = json.loads(saved.trace_json)
+    assert any(item.get("type") == "validation" and item.get("status") == "cancelled" for item in trace)
+
+
+def test_stale_version_is_rejected_before_validation_start(service):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    case = add_case(service, project, behavior.id)
+    version = service.store.list_versions(case.id)[0]
+    fake = FakeValidationService()
+    assistant = make_assistant(
+        service,
+        ScriptedModel(
+            [
+                plan_tool(
+                    "validate_candidate",
+                    {"case_id": case.id, "version_id": version.id, "mode": "red"},
+                ),
+                {"action": "finish", "reason": "stale target rejected"},
+                json.loads(json.dumps(PROPOSAL)),
+            ]
+        ),
+    )
+    assistant.validation_service = fake
+    task = assistant.prepare_task(
+        project_id=project.id,
+        behavior_id=behavior.id,
+        revision_id=project.defect_revision_id,
+        target_case_id=case.id,
+        validation_authorized=True,
+    )
+    service.save_version(
+        case_id=case.id,
+        expected_version=1,
+        content=version.content + "# moved\n",
+        fixture_content=version.fixture_content,
+        repro_steps="pytest",
+        note="stale target",
+    )
+    completed = assistant.execute_task(task.id)
+    trace = json.loads(completed.trace_json)
+    assert trace[0]["type"] == "tool"
+    assert trace[0]["observation"]["status"] == "rejected"
+    assert "摘要" in trace[0]["observation"]["reason"] or "变化" in trace[0]["observation"]["reason"]
+    assert fake.calls == []
+
+
+def test_duplicate_validation_mode_does_not_start_twice(service):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    case = add_case(service, project, behavior.id)
+    version_id = service.store.list_versions(case.id)[0].id
+    fake = FakeValidationService()
+    model = ScriptedModel(
+        [
+            plan_tool("validate_candidate", {"case_id": case.id, "version_id": version_id, "mode": "red"}),
+            plan_tool("validate_candidate", {"case_id": case.id, "version_id": version_id, "mode": "red"}),
+            {"action": "finish", "reason": "duplicate observed"},
+            json.loads(json.dumps(PROPOSAL)),
+        ]
+    )
+    assistant = make_assistant(service, model)
+    assistant.validation_service = fake
+    task = assistant.prepare_task(
+        project_id=project.id,
+        behavior_id=behavior.id,
+        revision_id=project.defect_revision_id,
+        target_case_id=case.id,
+        validation_authorized=True,
+    )
+    completed = assistant.execute_task(task.id)
+    trace = json.loads(completed.trace_json)
+    assert len(fake.calls) == 1
+    assert trace[0]["type"] == "validation"
+    assert trace[1]["type"] == "tool"
+    assert trace[1]["observation"]["status"] == "duplicate"
+
+
+def test_validation_budget_reservation_is_atomic_across_threads(service):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    case = add_case(service, project, behavior.id)
+    version = service.store.list_versions(case.id)[0]
+    revision = service.store.get_revision(project.defect_revision_id)
+    assistant = make_assistant(service, ScriptedModel([]))
+    task = assistant.prepare_task(
+        project_id=project.id,
+        behavior_id=behavior.id,
+        revision_id=project.defect_revision_id,
+        target_case_id=case.id,
+        validation_authorized=True,
+    )
+    claimed, won = service.store.claim_assistant_task(task.id)
+    assert won and claimed is not None
+    results = []
+    barrier = threading.Barrier(3)
+
+    def call(index: int) -> None:
+        barrier.wait(5)
+        results.append(
+            service.store.authorize_assistant_validation(
+                task.id,
+                expected_generation=task.config_generation,
+                case_id=case.id,
+                version_id=version.id,
+                case_version=case.current_version,
+                test_sha256=version.test_sha256,
+                expected_revision_id=project.defect_revision_id,
+                expected_revision_digest=revision.digest,
+                mode="red",
+                run_id=f"run-{index}",
+                max_runs=1,
+            )
+        )
+
+    threads = [threading.Thread(target=call, args=(index,)) for index in range(2)]
+    for thread in threads:
+        thread.start()
+    barrier.wait(5)
+    for thread in threads:
+        thread.join(5)
+    assert len(results) == 2
+    assert sum(1 for result in results if result.allowed) == 1
+    assert any(result.reason == "budget" for result in results)
+
+
+def test_interruption_after_start_keeps_start_trace_and_terminal_is_idempotent(service):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    case = add_case(service, project, behavior.id)
+    version_id = service.store.list_versions(case.id)[0].id
+
+    class InterruptingValidation:
+        def start_run(self, **kwargs):
+            raise KeyboardInterrupt("window closed during validation")
+
+    assistant = make_assistant(
+        service,
+        ScriptedModel(
+            [
+                plan_tool(
+                    "validate_candidate",
+                    {"case_id": case.id, "version_id": version_id, "mode": "red"},
+                ),
+            ]
+        ),
+    )
+    assistant.validation_service = InterruptingValidation()
+    task = assistant.prepare_task(
+        project_id=project.id,
+        behavior_id=behavior.id,
+        revision_id=project.defect_revision_id,
+        target_case_id=case.id,
+        validation_authorized=True,
+    )
+    with pytest.raises(KeyboardInterrupt):
+        assistant.execute_task(task.id)
+    running = service.store.get_assistant_task(task.id)
+    trace = json.loads(running.trace_json)
+    started = [item for item in trace if item.get("type") == "validation_started"]
+    assert len(started) == 1
+    run_id = str(started[0]["run_id"])
+    assert service.store.recover_interrupted_tasks() == 1
+    interrupted = service.store.get_assistant_task(task.id)
+    assert interrupted.status == "interrupted"
+    observation = {"executed": False, "allowed": True, "status": "interrupted", "run_id": run_id}
+    service.store.complete_assistant_validation(
+        task.id, step=int(started[0]["step"]), run_id=run_id, observation=observation
+    )
+    service.store.complete_assistant_validation(
+        task.id, step=int(started[0]["step"]), run_id=run_id, observation=observation
+    )
+    final_trace = json.loads(service.store.get_assistant_task(task.id).trace_json)
+    terminal = [item for item in final_trace if item.get("status") == "interrupted"]
+    assert len(terminal) == 1
+    assert terminal[0]["observation"] == observation
+
+
+def test_start_rejection_is_terminal_and_budget_is_not_double_counted(service):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    case = add_case(service, project, behavior.id)
+    version_id = service.store.list_versions(case.id)[0].id
+
+    class RejectingValidation:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def start_run(self, **kwargs):
+            self.calls += 1
+            raise ValidationError("runner preflight rejected")
+
+    rejecting = RejectingValidation()
+    assistant = make_assistant(
+        service,
+        ScriptedModel(
+            [
+                plan_tool(
+                    "validate_candidate",
+                    {"case_id": case.id, "version_id": version_id, "mode": "red"},
+                ),
+                {"action": "finish", "reason": "rejection observed"},
+                json.loads(json.dumps(PROPOSAL)),
+            ]
+        ),
+    )
+    assistant.validation_service = rejecting
+    task = assistant.prepare_task(
+        project_id=project.id,
+        behavior_id=behavior.id,
+        revision_id=project.defect_revision_id,
+        target_case_id=case.id,
+        validation_authorized=True,
+    )
+    completed = assistant.execute_task(task.id)
+    trace = json.loads(completed.trace_json)
+    assert rejecting.calls == 1
+    assert trace[0]["type"] == "validation"
+    assert trace[0]["observation"]["status"] == "rejected"
+    validations = [item for item in trace if item.get("type") == "validation"]
+    assert len(validations) == 1

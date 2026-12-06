@@ -223,6 +223,7 @@ class FoundryService:
         expected_test_sha256: str | None = None,
         expected_revision_digest: str | None = None,
         expected_case_version: int | None = None,
+        run_id: str | None = None,
     ) -> tuple[ValidationRun, bool]:
         if mode not in {"red", "green"}:
             raise ValidationError("验证模式必须是 red 或 green")
@@ -254,7 +255,7 @@ class FoundryService:
             raise ValidationError("缺少幂等运行键")
         targets = select_target_tests(version.content, case.name)
         run = ValidationRun(
-            id=str(uuid.uuid4()),
+            id=run_id or str(uuid.uuid4()),
             project_id=project.id,
             case_id=case.id,
             version_id=version.id,
