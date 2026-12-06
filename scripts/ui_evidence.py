@@ -259,6 +259,10 @@ def main() -> None:
             page.wait_for_selector("text=受控验证：")
             preview_text = page.locator("body").inner_text()
             assert "已授权，最多 2 次红/绿运行" in preview_text, preview_text[-2000:]
+            assert "测试 SHA-256" in preview_text, preview_text[-2500:]
+            assert "红快照" in preview_text and "绿快照" in preview_text, preview_text[-2500:]
+            assert "超时" in preview_text and "命令" in preview_text, preview_text[-2500:]
+            screenshots.append(shot(page, "29-assistant-validation-scope-1280.png"))
             validation_task_id = page.url.split("task=")[1]
             prepared = httpx.get(f"{base}/exports/assistant/{validation_task_id}.json", timeout=10).json()
             assert prepared["context"]["validation_authorized"] is True, prepared["context"]
