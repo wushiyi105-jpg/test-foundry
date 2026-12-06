@@ -376,7 +376,7 @@ def main() -> None:
         validation_trace = [
             item for item in assistant_validation_export["trace"] if item.get("type") == "validation"
         ]
-        assert len(validation_trace) == 2, validation_trace
+        assert len(validation_trace) == 2, assistant_validation_export["trace"]
         validation_runs = {
             item["observation"]["mode"]: item["observation"] for item in validation_trace
         }
