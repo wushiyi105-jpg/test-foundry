@@ -535,6 +535,7 @@ class AssistantService:
         expected_revision = (
             project.defect_revision_id if mode == "red" else project.fixed_revision_id
         )
+        binding = sha256_text(f"{task_id}:{case.id}:{version.id}")[:24]
         try:
             run, _created = self.validation_service.start_run(
                 project_id=project.id,
@@ -542,7 +543,7 @@ class AssistantService:
                 version_id=version.id,
                 revision_id=expected_revision,
                 mode=mode,
-                run_key=f"assistant:{task_id}:{case.id}:{version.id}:{mode}",
+                run_key=f"assistant:{binding}:{mode}",
                 expected_case_version=case.current_version,
                 expected_test_sha256=version.test_sha256,
             )

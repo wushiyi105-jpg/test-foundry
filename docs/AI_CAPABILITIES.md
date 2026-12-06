@@ -36,8 +36,10 @@ The planner has at most **3 tool steps** and at most **4 total model requests**.
 `validate_candidate` accepts only `case_id`, `version_id` and `mode`; it rejects a mode other than
 `red`/`green`, resolves the project and snapshot on the server, and never accepts a shell, URL or
 source body from the model. An unauthorized call returns a denial observation and runs nothing.
-The run uses a deterministic `assistant:<task>:<case>:<version>:<mode>` key, so a duplicate tool
-call is idempotent and cannot bind a different target or revision. The observation includes the
+The run uses a deterministic, bounded `assistant:<binding-hash>:<mode>` key (the binding covers
+task, case and version), so a duplicate tool call is idempotent and cannot bind a different target
+or revision. The key stays under the store's 80-character column and the red/green keys cannot
+collide by truncation. The observation includes the
 run id, status, summary, exit code, duration, target node ids and bounded per-case results; it is
 also written to the trace as type `validation`. A task can observe red then green and change its
 next behavior from another validation to `finish` or to a source read. At most two validation runs

@@ -603,6 +603,8 @@ def test_authorized_validation_tool_feeds_red_then_green_and_records_runs(servic
     assert len(fake.calls) == 2
     assert [item["mode"] for item in fake.calls] == ["red", "green"]
     assert all(item["run_key"].startswith("assistant:") for item in fake.calls)
+    assert len({str(item["run_key"]) for item in fake.calls}) == 2
+    assert all(len(str(item["run_key"])) <= 80 for item in fake.calls)
 
 
 def test_validation_tool_is_denied_without_user_authorization(service):
