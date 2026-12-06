@@ -73,8 +73,8 @@ th { text-align: left; font: 600 0.72rem/1.4 var(--mono); letter-spacing: 0.1em;
 td { padding: 12px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
 tbody tr:hover { background: rgba(255, 255, 255, 0.28); }
 
-.skip-link { position: absolute; left: -999px; top: 8px; background: var(--paper-raised); padding: 10px; z-index: 50; }
-.skip-link:focus { left: 8px; }
+.skip-link { position: absolute; left: 8px; top: 8px; transform: translateY(-180%); background: var(--paper-raised); padding: 10px; z-index: 50; }
+.skip-link:focus { transform: none; }
 .site-shell { min-height: 100vh; }
 .bench-bar {
   min-height: 62px;

@@ -70,6 +70,7 @@ def audit_layout(page: Page, label: str) -> dict[str, object]:
             offenders: [...document.querySelectorAll('body *')]
               .map((el) => {
                 const r = el.getBoundingClientRect();
+                const style = getComputedStyle(el);
                 return {
                   tag: el.tagName,
                   cls: String(el.className || '').slice(0, 80),
@@ -78,9 +79,15 @@ def audit_layout(page: Page, label: str) -> dict[str, object]:
                   width: Math.round(r.width),
                   scrollWidth: el.scrollWidth,
                   clientWidth: el.clientWidth,
+                  overflowX: style.overflowX,
                 };
               })
-              .filter((item) => item.right > window.innerWidth + 1 || item.left < -1)
+              .filter(
+                (item) =>
+                  item.right > window.innerWidth + 1 ||
+                  (item.scrollWidth > item.clientWidth + 1 &&
+                    !['auto', 'scroll', 'hidden'].includes(item.overflowX)),
+              )
               .sort((a, b) => b.right - a.right)
               .slice(0, 8),
           };
