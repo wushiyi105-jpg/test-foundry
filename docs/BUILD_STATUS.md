@@ -31,11 +31,11 @@ Updated: 2026-12-06 (Asia/Shanghai)
 ## Verified in GitHub Actions
 
 The exact same-SHA run, job IDs and artifact digests for the submitted build are recorded in
-`D:\agent-portfolio\reviews\test-foundry-20261205\DOUBAO_TAIL2_REPORT.md`. That report is
+`D:\agent-portfolio\reviews\test-foundry-20261205\DOUBAO_TAIL3_REPORT.md`. That report is
 authoritative and is written after the final documentation commit is rerun; this file does not
 duplicate a moving commit id.
 
-- Pytest: 128 tests passed on Python 3.10 and 3.12, with JUnit artifacts `junit-3.10` and `junit-3.12`.
+- Pytest: 129 tests passed on Python 3.10 and 3.12, with JUnit artifacts `junit-3.10` and `junit-3.12`.
 - Wheel: the job installs the wheel outside the source tree and checks `test-foundry --help`, the module entry point, templates and prompts.
 - Browser: the full import -> behavior -> BYOK -> assistant -> apply -> authorized validation -> edit -> red -> green -> history -> export flow runs in Chromium; 28 state/viewport screenshots, including the validation scope and trace, are uploaded.
 - The ordinary browser flow records `read_behavior` -> `search_existing_tests` -> `finish`; the separate authorized validation flow records red `validate_candidate` -> red `reproduced` -> green `validate_candidate` -> green `passed` -> `finish` (4 assistant requests, 2 validation runs). The synthetic model records the redirect probe with zero forwarded requests and a masked key.
