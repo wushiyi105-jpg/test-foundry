@@ -913,6 +913,7 @@ def test_validation_budget_reservation_is_atomic_across_threads(service):
     case = add_case(service, project, behavior.id)
     version = service.store.list_versions(case.id)[0]
     revision = service.store.get_revision(project.defect_revision_id)
+    fixed_revision = service.store.get_revision(project.fixed_revision_id)
     assistant = make_assistant(service, ScriptedModel([]))
     task = assistant.prepare_task(
         project_id=project.id,
@@ -927,6 +928,9 @@ def test_validation_budget_reservation_is_atomic_across_threads(service):
     barrier = threading.Barrier(3)
 
     def call(index: int) -> None:
+        mode = "red" if index == 0 else "green"
+        revision_id = project.defect_revision_id if mode == "red" else project.fixed_revision_id
+        revision_digest = revision.digest if mode == "red" else fixed_revision.digest
         barrier.wait(5)
         results.append(
             service.store.authorize_assistant_validation(
@@ -936,9 +940,9 @@ def test_validation_budget_reservation_is_atomic_across_threads(service):
                 version_id=version.id,
                 case_version=case.current_version,
                 test_sha256=version.test_sha256,
-                expected_revision_id=project.defect_revision_id,
-                expected_revision_digest=revision.digest,
-                mode="red",
+                expected_revision_id=revision_id,
+                expected_revision_digest=revision_digest,
+                mode=mode,
                 run_id=f"run-{index}",
                 max_runs=1,
             )
