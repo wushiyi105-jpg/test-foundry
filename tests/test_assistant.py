@@ -6,6 +6,7 @@ from dataclasses import replace
 
 import pytest
 
+from test_foundry.adapters.db import ProjectRow, SourceRevisionRow
 from test_foundry.app.assistant import AssistantService
 from test_foundry.domain.quality import ValidationError
 from test_foundry.domain.records import AIConfig, RunCase, ValidationRun
@@ -37,6 +38,29 @@ def plan_tool(tool: str, arguments: dict | None = None) -> dict:
         "arguments": arguments or {},
         "reason": f"read {tool}",
     }
+
+
+def set_project_revisions(
+    service,
+    project_id: str,
+    *,
+    red_revision_id: str | None = None,
+    green_revision_id: str | None = None,
+) -> None:
+    with service.store.db.session() as session:
+        row = session.get(ProjectRow, project_id)
+        assert row is not None
+        if red_revision_id is not None:
+            row.defect_revision_id = red_revision_id
+        if green_revision_id is not None:
+            row.fixed_revision_id = green_revision_id
+
+
+def set_revision_digest(service, revision_id: str, digest: str) -> None:
+    with service.store.db.session() as session:
+        row = session.get(SourceRevisionRow, revision_id)
+        assert row is not None
+        row.digest = digest
 
 
 def test_prepare_shows_scope_without_calling_model(service):
@@ -725,10 +749,232 @@ def test_confirmation_preview_includes_version_digests_command_and_limits(servic
     assert plan["test_sha256"] == version.test_sha256
     assert plan["red_revision_digest"]
     assert plan["green_revision_digest"]
+    assert len(plan["plan_digest"]) == 64
     assert plan["max_runs"] == service.settings.max_validation_runs
     assert plan["timeout_seconds"] == service.settings.run_timeout_seconds
     assert "pytest" in plan["command"]
     assert "不写项目源码" in plan["write_scope"]
+
+
+@pytest.mark.parametrize("mode,changed_pointer", [("red", "defect"), ("green", "fixed")])
+def test_confirmed_plan_rejects_changed_snapshot_pointer_before_runner(
+    service, mode, changed_pointer
+):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    case = add_case(service, project, behavior.id)
+    version_id = service.store.list_versions(case.id)[0].id
+    fake = FakeValidationService()
+    assistant = make_assistant(
+        service,
+        ScriptedModel(
+            [
+                plan_tool(
+                    "validate_candidate",
+                    {"case_id": case.id, "version_id": version_id, "mode": mode},
+                ),
+                {"action": "finish", "reason": "snapshot change observed"},
+                json.loads(json.dumps(PROPOSAL)),
+            ]
+        ),
+    )
+    assistant.validation_service = fake
+    task = assistant.prepare_task(
+        project_id=project.id,
+        behavior_id=behavior.id,
+        revision_id=project.defect_revision_id,
+        target_case_id=case.id,
+        validation_authorized=True,
+    )
+    if changed_pointer == "defect":
+        set_project_revisions(service, project.id, red_revision_id=project.fixed_revision_id)
+    else:
+        set_project_revisions(service, project.id, green_revision_id=project.defect_revision_id)
+    completed = assistant.execute_task(task.id)
+    trace = json.loads(completed.trace_json)
+    assert trace[0]["type"] == "tool"
+    assert trace[0]["observation"]["status"] == "rejected"
+    assert "快照" in trace[0]["observation"]["reason"]
+    assert fake.calls == []
+
+
+def test_confirmed_plan_rejects_changed_snapshot_digest_before_runner(service):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    case = add_case(service, project, behavior.id)
+    version_id = service.store.list_versions(case.id)[0].id
+    fake = FakeValidationService()
+    assistant = make_assistant(
+        service,
+        ScriptedModel(
+            [
+                plan_tool(
+                    "validate_candidate",
+                    {"case_id": case.id, "version_id": version_id, "mode": "red"},
+                ),
+                {"action": "finish", "reason": "digest change observed"},
+                json.loads(json.dumps(PROPOSAL)),
+            ]
+        ),
+    )
+    assistant.validation_service = fake
+    task = assistant.prepare_task(
+        project_id=project.id,
+        behavior_id=behavior.id,
+        revision_id=project.defect_revision_id,
+        target_case_id=case.id,
+        validation_authorized=True,
+    )
+    set_revision_digest(service, project.defect_revision_id, "f" * 64)
+    completed = assistant.execute_task(task.id)
+    trace = json.loads(completed.trace_json)
+    assert trace[0]["observation"]["status"] == "rejected"
+    assert "摘要" in trace[0]["observation"]["reason"]
+    assert fake.calls == []
+
+
+def test_confirmed_plan_rejects_changed_resource_limit_before_runner(service):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    case = add_case(service, project, behavior.id)
+    version_id = service.store.list_versions(case.id)[0].id
+    fake = FakeValidationService()
+    assistant = make_assistant(
+        service,
+        ScriptedModel(
+            [
+                plan_tool(
+                    "validate_candidate",
+                    {"case_id": case.id, "version_id": version_id, "mode": "red"},
+                ),
+                {"action": "finish", "reason": "resource change observed"},
+                json.loads(json.dumps(PROPOSAL)),
+            ]
+        ),
+    )
+    assistant.validation_service = fake
+    task = assistant.prepare_task(
+        project_id=project.id,
+        behavior_id=behavior.id,
+        revision_id=project.defect_revision_id,
+        target_case_id=case.id,
+        validation_authorized=True,
+    )
+    assistant.settings = replace(
+        assistant.settings,
+        run_timeout_seconds=assistant.settings.run_timeout_seconds + 1,
+    )
+    completed = assistant.execute_task(task.id)
+    trace = json.loads(completed.trace_json)
+    assert trace[0]["observation"]["status"] == "rejected"
+    assert "预算" in trace[0]["observation"]["reason"] or "超时" in trace[0]["observation"]["reason"]
+    assert fake.calls == []
+
+
+def test_confirmed_plan_transaction_rejects_pointer_changed_at_barrier(service):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    case = add_case(service, project, behavior.id)
+    version = service.store.list_versions(case.id)[0]
+    assistant = make_assistant(service, ScriptedModel([]))
+    task = assistant.prepare_task(
+        project_id=project.id,
+        behavior_id=behavior.id,
+        revision_id=project.defect_revision_id,
+        target_case_id=case.id,
+        validation_authorized=True,
+    )
+    claimed, won = service.store.claim_assistant_task(task.id)
+    assert won and claimed is not None
+    plan = json.loads(claimed.context_json)["validation_plan"]
+    revision = service.store.get_revision(project.defect_revision_id)
+    assert revision is not None
+    barrier = threading.Barrier(2)
+    changed = threading.Event()
+    results = []
+
+    def change_pointer() -> None:
+        barrier.wait(5)
+        set_project_revisions(service, project.id, red_revision_id=project.fixed_revision_id)
+        changed.set()
+
+    def authorize() -> None:
+        barrier.wait(5)
+        assert changed.wait(5)
+        results.append(
+            service.store.authorize_assistant_validation(
+                task.id,
+                expected_generation=claimed.config_generation,
+                case_id=case.id,
+                version_id=version.id,
+                case_version=case.current_version,
+                test_sha256=version.test_sha256,
+                expected_revision_id=project.defect_revision_id,
+                expected_revision_digest=revision.digest,
+                mode="red",
+                run_id="run-barrier",
+                max_runs=plan["max_runs"],
+                expected_timeout_seconds=plan["timeout_seconds"],
+                expected_command=plan["command"],
+            )
+        )
+
+    threads = [
+        threading.Thread(target=change_pointer),
+        threading.Thread(target=authorize),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+    assert len(results) == 1
+    assert results[0].allowed is False
+    assert results[0].reason == "invalid_target"
+
+
+def test_cancel_after_start_marker_preserves_started_run_semantics(service, monkeypatch):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    case = add_case(service, project, behavior.id)
+    version_id = service.store.list_versions(case.id)[0].id
+    fake = FakeValidationService()
+    assistant = make_assistant(
+        service,
+        ScriptedModel(
+            [
+                plan_tool(
+                    "validate_candidate",
+                    {"case_id": case.id, "version_id": version_id, "mode": "red"},
+                ),
+                {"action": "finish", "reason": "cancel after marker observed"},
+                json.loads(json.dumps(PROPOSAL)),
+            ]
+        ),
+    )
+    assistant.validation_service = fake
+    task = assistant.prepare_task(
+        project_id=project.id,
+        behavior_id=behavior.id,
+        revision_id=project.defect_revision_id,
+        target_case_id=case.id,
+        validation_authorized=True,
+    )
+    original_mark = service.store.mark_assistant_validation_started
+
+    def mark_then_cancel_after(task_id: str, *, step: int, run_id: str):
+        marked = original_mark(task_id, step=step, run_id=run_id)
+        assistant.cancel_task(task_id)
+        return marked
+
+    monkeypatch.setattr(service.store, "mark_assistant_validation_started", mark_then_cancel_after)
+    with pytest.raises(ValidationError, match="取消"):
+        assistant.execute_task(task.id)
+    assert len(fake.calls) == 1
+    saved = service.store.get_assistant_task(task.id)
+    assert saved.status == "cancelled"
+    trace = json.loads(saved.trace_json)
+    terminal = [item for item in trace if item.get("type") == "validation"]
+    assert terminal and terminal[0]["observation"]["status"] == "reproduced"
 
 
 def test_cancel_during_plan_call_prevents_the_returned_tool(service):

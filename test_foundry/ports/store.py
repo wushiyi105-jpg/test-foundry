@@ -59,6 +59,7 @@ class Store(Protocol):
         expected_case_version: int | None = None,
         expected_test_sha256: str | None = None,
         expected_revision_digest: str | None = None,
+        expected_project_revisions: tuple[str, str] | None = None,
     ) -> tuple[ValidationRun, bool]: ...
 
     def finish_run(self, run: ValidationRun) -> ValidationRun: ...
@@ -93,6 +94,8 @@ class Store(Protocol):
         mode: str,
         run_id: str,
         max_runs: int,
+        expected_timeout_seconds: int | None = None,
+        expected_command: str | None = None,
     ) -> Any: ...
 
     def mark_assistant_validation_started(

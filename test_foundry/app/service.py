@@ -223,6 +223,7 @@ class FoundryService:
         expected_test_sha256: str | None = None,
         expected_revision_digest: str | None = None,
         expected_case_version: int | None = None,
+        confirmed_plan: dict[str, Any] | None = None,
         run_id: str | None = None,
     ) -> tuple[ValidationRun, bool]:
         if mode not in {"red", "green"}:
@@ -233,6 +234,28 @@ class FoundryService:
         revision = self.store.get_revision(revision_id)
         if project is None or case is None or version is None or revision is None:
             raise ValidationError("项目、测试版本或源码快照不存在")
+        if confirmed_plan is not None:
+            if not isinstance(confirmed_plan, dict):
+                raise ValidationError("确认计划无效；请重新确认执行对象")
+            try:
+                plan_version = int(confirmed_plan.get("version", 0))
+                plan_max_runs = int(confirmed_plan.get("max_runs", 0))
+                plan_timeout = int(confirmed_plan.get("timeout_seconds", 0))
+            except (TypeError, ValueError) as exc:
+                raise ValidationError("确认计划缺少有效的版本或资源限制；请重新确认") from exc
+            if (
+                str(confirmed_plan.get("case_id", "")) != case.id
+                or str(confirmed_plan.get("version_id", "")) != version.id
+                or version.version != plan_version
+                or case.current_version != plan_version
+                or str(confirmed_plan.get("test_sha256", "")) != version.test_sha256
+                or project.defect_revision_id != str(confirmed_plan.get("red_revision_id", ""))
+                or project.fixed_revision_id != str(confirmed_plan.get("green_revision_id", ""))
+                or plan_max_runs != self.settings.max_validation_runs
+                or plan_timeout != self.settings.run_timeout_seconds
+                or str(confirmed_plan.get("command", "")) != str(self.runner.command)[:500]
+            ):
+                raise ValidationError("确认后项目、测试版本、红/绿快照或资源限制已变化；请重新确认")
         if case.project_id != project.id or version.case_id != case.id:
             raise ValidationError("测试版本与项目不匹配")
         if revision.project_id != project.id:
@@ -279,6 +302,14 @@ class FoundryService:
             expected_case_version=case.current_version,
             expected_test_sha256=version.test_sha256,
             expected_revision_digest=revision.digest,
+            expected_project_revisions=(
+                (
+                    str(confirmed_plan["red_revision_id"]),
+                    str(confirmed_plan["green_revision_id"]),
+                )
+                if confirmed_plan is not None
+                else None
+            ),
         )
         if not created:
             return created_run, False

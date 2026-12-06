@@ -36,6 +36,11 @@ The planner has at most **3 tool steps** and at most **4 total model requests**.
 `validate_candidate` accepts only `case_id`, `version_id` and `mode`; it rejects a mode other than
 `red`/`green`, resolves the project and snapshot on the server, and never accepts a shell, URL or
 source body from the model. An unauthorized call returns a denial observation and runs nothing.
+The target and both snapshots are fixed by the persisted confirmation plan. The store re-reads that
+plan in the same transaction as the budget reservation, checks the current test version/digest, both
+red/green snapshot ids/digests, project pointers and budget/timeout/command, and rejects a mismatch
+with a new-confirmation request. The runner-start boundary repeats the project-pointer check and
+`create_run` binds both pointers atomically; a changed plan cannot start an old confirmation.
 The run uses a deterministic, bounded `assistant:<binding-hash>:<mode>` key (the binding covers
 task, case and version), so a duplicate tool call is idempotent and cannot bind a different target
 or revision. The key stays under the store's 80-character column and the red/green keys cannot

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import json
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -29,6 +30,31 @@ class ValidationError(ValueError):
 
 def sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+VALIDATION_PLAN_KEYS = (
+    "case_id",
+    "version_id",
+    "version",
+    "test_sha256",
+    "red_revision_id",
+    "red_revision_digest",
+    "green_revision_id",
+    "green_revision_digest",
+    "max_runs",
+    "timeout_seconds",
+    "command",
+    "write_scope",
+    "network",
+)
+
+
+def validation_plan_digest(plan: dict[str, object]) -> str:
+    """Hash the exact authorization fields, excluding display-only labels."""
+    payload = {key: plan.get(key) for key in VALIDATION_PLAN_KEYS}
+    return sha256_text(
+        json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    )
 
 
 def ai_config_generation(config: AIConfig | None) -> str:

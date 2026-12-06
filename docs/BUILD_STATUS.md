@@ -14,6 +14,7 @@ Updated: 2026-12-06 (Asia/Shanghai)
 - Startup recovery of `queued`/`running` runs and `running` assistant tasks as `interrupted`.
 - BYOK OpenAI-compatible client with encrypted key, masked display, no redirects, explicit connection test.
 - Four assistant capabilities: scope preparation, atomic registered-tool planning, referenced judgment/generation, and one-transaction idempotent apply. The planner also has a user-authorized, bounded `validate_candidate` tool for a stored current target (red/green, max two runs, deterministic run key); without authorization it returns a denial observation. Configuration generation is checked before every request; failures count; cancel wins over late completion.
+- TF-O3b: the persisted confirmation plan is the only validation authorization. The store re-reads it inside the reservation transaction and checks the target version/test digest, both red/green snapshot ids and digests, current project pointers, and budget/timeout/command; the runner-start boundary repeats the project-pointer check and `create_run` binds both pointers atomically. Mismatch requires a fresh confirmation.
 - FastAPI/Jinja product with landing, dashboard, import, workspace, run detail, history, assistant (including cancel), profile, settings, AI settings, help, 404; desktop/tablet/mobile layout.
 - Alembic initial and guard migrations, CLI, wheel packaging, GitHub Actions CI and synthetic model HTTP server.
 
@@ -46,10 +47,10 @@ documentation commit's same-SHA run as the release gate.
 
 - No real third-party model endpoint or real user key was used in acceptance.
 - The runner remains a resource-limited subprocess, **not a security sandbox**, and does not isolate the network. pytest may build a full `longrepr` before the plugin receives the report; that internal construction is not controlled by the budget.
-- No team login, multi-tenant permissions or production hosted execution exists in 0.1.4.
+- No team login, multi-tenant permissions or production hosted execution exists in 0.1.5.
 - The author is Dazhao per the build instruction; the user's global preference says shiyi for all works. This conflict is recorded rather than silently resolved.
 
 ## Next gate
 
-Tag the exact verified commit as `v0.1.4` and publish release notes after the same-SHA CI run is green.
+Tag the exact verified commit as `v0.1.5` and publish release notes after the same-SHA CI run is green.
 Do not move an existing tag or reuse a version for later changes.

@@ -261,6 +261,7 @@ def main() -> None:
             assert "已授权，最多 2 次红/绿运行" in preview_text, preview_text[-2000:]
             assert "测试 SHA-256" in preview_text, preview_text[-2500:]
             assert "红快照" in preview_text and "绿快照" in preview_text, preview_text[-2500:]
+            assert "计划摘要" in preview_text, preview_text[-2500:]
             assert "超时" in preview_text and "命令" in preview_text, preview_text[-2500:]
             screenshots.append(shot(page, "29-assistant-validation-scope-1280.png"))
             validation_task_id = page.url.split("task=")[1]
@@ -436,7 +437,7 @@ def main() -> None:
 
         summary = {
             "format": "test-foundry.ui-evidence.v1",
-            "version": "0.1.4",
+            "version": "0.1.5",
             "head": os.environ.get("GITHUB_SHA", "local"),
             "browser_engines": ["chromium"],
             "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -508,7 +509,7 @@ def main() -> None:
         )
         record = f"""# Test Foundry UI evidence
 
-- version: 0.1.4
+- version: 0.1.5
 - head: {summary["head"]}
 - project: {project_id}
 - case: {case_id}

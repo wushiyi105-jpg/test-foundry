@@ -16,6 +16,7 @@ from test_foundry.domain.quality import (
     sha256_text,
     validate_fixture,
     validate_python_test,
+    validation_plan_digest,
 )
 from test_foundry.domain.records import (
     AIConfig,
@@ -439,7 +440,7 @@ class AssistantService:
         green = self.store.get_revision(project.fixed_revision_id)
         runner = getattr(self.validation_service, "runner", None) if self.validation_service else None
         command = getattr(runner, "command", "python -m pytest（受控 runner）")
-        return {
+        plan: dict[str, Any] = {
             "case_id": case.id,
             "case_name": case.name,
             "version_id": version.id,
@@ -455,6 +456,8 @@ class AssistantService:
             "write_scope": "临时工作区；只写生成测试与 fixture，不写项目源码",
             "network": "受控 runner 不访问模型或外网",
         }
+        plan["plan_digest"] = validation_plan_digest(plan)
+        return plan
 
     def _selected_source(self, path: str, files: tuple[Any, ...]) -> str:
         for item in files:
@@ -537,12 +540,17 @@ class AssistantService:
     ) -> dict[str, Any]:
         """Run one user-authorized, bounded validation of a stored test version.
 
-        The store reserves the budget and binds case/version/test digest/revision
-        digest in one conditional transaction.  Cancel or a config change before
-        that transaction wins means no runner starts.  After the reservation we
-        re-check the task, persist the preallocated run id, then call the
-        controlled service; terminal state is written back to the same trace
-        entry so a crash still leaves a visible start record.
+        The store reserves the budget and binds the persisted confirmation plan
+        (test version/digest, both snapshot ids/digests and resource limits) in
+        one conditional transaction.  Cancel or a config change before that
+        transaction wins means no runner starts.  After the reservation we
+        persist the preallocated run id, then call the controlled service;
+        terminal state is written back to the same trace entry so a crash still
+        leaves a visible start record.  The durable ``validation_started`` marker
+        is the cancel/start linearization point: a cancel that commits before it
+        prevents the runner; a cancel after it is terminal for the task, but the
+        already-started validation is allowed to finish and its result remains
+        visible.
         """
         if not context.get("validation_authorized"):
             return {
@@ -559,6 +567,49 @@ class AssistantService:
                 "status": "unavailable",
                 "reason": "没有已应用的目标测试版本；受控验证只针对任务准备时选中的当前版本。",
             }
+        plan = context.get("validation_plan")
+        if not isinstance(plan, dict) or not plan:
+            return {
+                "executed": False,
+                "allowed": False,
+                "status": "rejected",
+                "reason": "任务没有已持久化的确认计划；请重新准备并确认。",
+            }
+        try:
+            plan_version = int(plan["version"])
+            plan_max_runs = int(plan["max_runs"])
+            plan_timeout = int(plan["timeout_seconds"])
+        except (KeyError, TypeError, ValueError):
+            return {
+                "executed": False,
+                "allowed": False,
+                "status": "rejected",
+                "reason": "确认计划缺少有效的版本或资源限制；请重新准备并确认。",
+            }
+        plan_required = {
+            "case_id",
+            "version_id",
+            "test_sha256",
+            "red_revision_id",
+            "red_revision_digest",
+            "green_revision_id",
+            "green_revision_digest",
+            "command",
+        }
+        if any(not str(plan.get(name, "")).strip() for name in plan_required):
+            return {
+                "executed": False,
+                "allowed": False,
+                "status": "rejected",
+                "reason": "确认计划字段不完整；请重新准备并确认。",
+            }
+        if plan.get("plan_digest") and str(plan["plan_digest"]) != validation_plan_digest(plan):
+            return {
+                "executed": False,
+                "allowed": False,
+                "status": "rejected",
+                "reason": "确认计划摘要不一致；请重新准备并确认。",
+            }
         if self.validation_service is None:
             return {
                 "executed": False,
@@ -571,31 +622,95 @@ class AssistantService:
         mode = str(arguments.get("mode", "")).strip()
         if mode not in {"red", "green"}:
             raise ValidationError("validate_candidate.mode 只能是 red 或 green")
-        case = self.store.get_case(case_id)
-        version = self.store.get_version(version_id)
-        project = self.store.get_project(str(context["project"]["id"]))
-        if case is None or version is None or project is None:
-            raise ValidationError("受控验证的项目、测试或版本不存在")
-        if case.id != str(target["id"]) or version.id != str(target["version_id"]):
+        if (
+            case_id != str(plan.get("case_id"))
+            or version_id != str(plan.get("version_id"))
+            or str(target.get("id")) != case_id
+            or str(target.get("version_id")) != version_id
+        ):
             return {
                 "executed": False,
                 "allowed": False,
                 "status": "rejected",
-                "reason": "受控验证只能使用任务准备时选中并通过用户确认的目标测试版本。",
+                "reason": "执行参数与已确认计划不一致：目标测试版本或计划参数已变化；请重新准备并确认。",
             }
-        if case.project_id != project.id or version.case_id != case.id:
-            raise ValidationError("受控验证的测试版本不属于当前项目")
-        expected_revision_id = (
-            project.defect_revision_id if mode == "red" else project.fixed_revision_id
-        )
-        expected_revision = self.store.get_revision(expected_revision_id)
-        if expected_revision is None:
+        project = self.store.get_project(str(context["project"]["id"]))
+        case = self.store.get_case(str(plan["case_id"]))
+        version = self.store.get_version(str(plan["version_id"]))
+        red_revision = self.store.get_revision(str(plan["red_revision_id"]))
+        green_revision = self.store.get_revision(str(plan["green_revision_id"]))
+        if project is None or case is None or version is None:
             return {
                 "executed": False,
                 "allowed": False,
                 "status": "unavailable",
-                "reason": "红/绿验证所需的源码快照不存在。",
+                "reason": "确认计划引用的项目、测试或版本不存在；请重新准备并确认。",
             }
+        if red_revision is None or green_revision is None:
+            return {
+                "executed": False,
+                "allowed": False,
+                "status": "unavailable",
+                "reason": "确认计划引用的红/绿源码快照不存在；请重新准备并确认。",
+            }
+        if (
+            case.project_id != project.id
+            or version.case_id != case.id
+            or version.version != plan_version
+            or case.current_version != plan_version
+            or version.test_sha256 != str(plan["test_sha256"])
+        ):
+            return {
+                "executed": False,
+                "allowed": False,
+                "status": "rejected",
+                "reason": "确认后目标测试版本、版本号或测试摘要已变化；请重新准备并确认。",
+            }
+        if (
+            project.defect_revision_id != str(plan["red_revision_id"])
+            or project.fixed_revision_id != str(plan["green_revision_id"])
+        ):
+            return {
+                "executed": False,
+                "allowed": False,
+                "status": "rejected",
+                "reason": "确认后项目红/绿快照指针已变化；请重新准备并确认。",
+            }
+        if (
+            red_revision.project_id != project.id
+            or green_revision.project_id != project.id
+            or red_revision.digest != str(plan["red_revision_digest"])
+            or green_revision.digest != str(plan["green_revision_digest"])
+        ):
+            return {
+                "executed": False,
+                "allowed": False,
+                "status": "rejected",
+                "reason": "确认后红/绿快照摘要或归属已变化；请重新准备并确认。",
+            }
+        runner = getattr(self.validation_service, "runner", None)
+        current_command = str(
+            getattr(runner, "command", "python -m pytest（受控 runner）")
+        )[:500]
+        if (
+            self.settings.max_validation_runs != plan_max_runs
+            or self.settings.run_timeout_seconds != plan_timeout
+            or current_command != str(plan["command"])
+        ):
+            return {
+                "executed": False,
+                "allowed": False,
+                "status": "rejected",
+                "reason": "确认后验证预算、超时或执行命令已变化；请重新准备并确认。",
+            }
+        expected_revision_id = (
+            str(plan["red_revision_id"]) if mode == "red" else str(plan["green_revision_id"])
+        )
+        expected_revision_digest = (
+            str(plan["red_revision_digest"])
+            if mode == "red"
+            else str(plan["green_revision_digest"])
+        )
         _, generation = self._config_snapshot()
         run_id = str(uuid.uuid4())
         authorization: AssistantValidationAuthorization = self.store.authorize_assistant_validation(
@@ -603,13 +718,15 @@ class AssistantService:
             expected_generation=generation,
             case_id=case.id,
             version_id=version.id,
-            case_version=case.current_version,
-            test_sha256=version.test_sha256,
+            case_version=plan_version,
+            test_sha256=str(plan["test_sha256"]),
             expected_revision_id=expected_revision_id,
-            expected_revision_digest=expected_revision.digest,
+            expected_revision_digest=expected_revision_digest,
             mode=mode,
             run_id=run_id,
-            max_runs=self.settings.max_validation_runs,
+            max_runs=plan_max_runs,
+            expected_timeout_seconds=plan_timeout,
+            expected_command=str(plan["command"]),
         )
         if not authorization.allowed:
             if authorization.reason == "config_changed":
@@ -662,6 +779,9 @@ class AssistantService:
             task_id, step=authorization.step, run_id=run_id
         )
         self._replace_trace_from(trace, marked)
+        # This marker is the durable linearization point for cancel vs. start.
+        # A cancel committed before it leaves status != running and prevents the
+        # runner; a cancel committed after it cannot retract the started run.
         if marked.status != "running":
             observation = {
                 "executed": False,
@@ -686,8 +806,10 @@ class AssistantService:
                 revision_id=expected_revision_id,
                 mode=mode,
                 run_key=f"assistant:{binding}:{mode}",
-                expected_case_version=case.current_version,
-                expected_test_sha256=version.test_sha256,
+                expected_case_version=plan_version,
+                expected_test_sha256=str(plan["test_sha256"]),
+                expected_revision_digest=expected_revision_digest,
+                confirmed_plan=plan,
                 run_id=run_id,
             )
         except ValidationError as exc:

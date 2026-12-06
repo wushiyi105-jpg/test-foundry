@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.5 — 2026-12-06
+
+- TF-O3b: the persisted confirmation plan is now the only validation authorization source. The store re-reads the task plan in the same transaction as the budget reservation and checks the test version/SHA-256, both red/green snapshot ids and digests, the current project pointers, and the run budget/timeout/command. A mismatch is rejected before a runner starts and requires a fresh confirmation.
+- The runner-start boundary also receives the confirmed plan and performs an atomic project-pointer check on `create_run`; the confirmation page displays the plan digest.
+- Added barrier and regression tests for changed red/green pointers, changed snapshot digests, changed resource limits, stale case/version, cancellation before the durable start marker, and cancellation after the marker (the marker is the cancel/start linearization point; the started run may finish and its terminal evidence remains visible).
+- `validation_plan_digest` hashes only authorization fields, not display labels. Version and UI evidence labels move to `0.1.5`; old tags stay at their original commits.
+
 ## 0.1.4 — 2026-12-06
 
 - TF-O3a: assistant cancellation now closes the model-return-to-tool window; the returned tool is checked against the live task, and validated tools re-check running state before and after the atomic reservation.

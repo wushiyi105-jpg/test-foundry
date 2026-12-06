@@ -29,6 +29,7 @@ from test_foundry.domain.quality import (
     RUN_STALE,
     ValidationError,
     ai_config_generation,
+    validation_plan_digest,
 )
 from test_foundry.domain.records import (
     AIConfig,
@@ -465,6 +466,7 @@ class SQLAlchemyStore:
         expected_case_version: int | None = None,
         expected_test_sha256: str | None = None,
         expected_revision_digest: str | None = None,
+        expected_project_revisions: tuple[str, str] | None = None,
     ) -> tuple[ValidationRun, bool]:
         try:
             with self.db.immediate_session() as session:
@@ -474,6 +476,7 @@ class SQLAlchemyStore:
                         expected_case_version,
                         expected_test_sha256,
                         expected_revision_digest,
+                        expected_project_revisions,
                     )
                 )
                 if has_expectations:
@@ -491,6 +494,14 @@ class SQLAlchemyStore:
                         conditions.append(TestVersionRow.test_sha256 == expected_test_sha256)
                     if expected_revision_digest is not None:
                         conditions.append(SourceRevisionRow.digest == expected_revision_digest)
+                    if expected_project_revisions is not None:
+                        conditions.extend(
+                            [
+                                ProjectRow.id == run.project_id,
+                                ProjectRow.defect_revision_id == expected_project_revisions[0],
+                                ProjectRow.fixed_revision_id == expected_project_revisions[1],
+                            ]
+                        )
                     columns = [
                         ValidationRunRow.id,
                         ValidationRunRow.project_id,
@@ -743,13 +754,15 @@ class SQLAlchemyStore:
         mode: str,
         run_id: str,
         max_runs: int,
+        expected_timeout_seconds: int | None = None,
+        expected_command: str | None = None,
     ) -> AssistantValidationAuthorization:
-        """Reserve validation budget and bind the exact case/version/revision.
+        """Reserve validation budget from the task's persisted confirmation plan.
 
-        The update is conditional on the exact prior trace, running status and
-        config generation, so a cancel, config change or another validation
-        cannot both win.  A reservation consumes budget even if the runner later
-        rejects the target at its own preflight boundary.
+        The task context, not the caller, owns the authorization.  This
+        transaction re-reads that plan and requires the current project pointers,
+        test version/digest, both snapshot ids/digests and resource limits to
+        still match before it appends a reservation.
         """
         with self.db.immediate_session() as session:
             task = session.get(AssistantTaskRow, task_id)
@@ -762,6 +775,56 @@ class SQLAlchemyStore:
             if task.config_generation != expected_generation:
                 return AssistantValidationAuthorization(
                     False, "config_changed", 0, task.trace_json, 0
+                )
+            try:
+                context = json.loads(task.context_json or "{}")
+                plan = context.get("validation_plan") if isinstance(context, dict) else None
+                plan_version = int(plan["version"]) if isinstance(plan, dict) else 0
+                plan_max_runs = int(plan["max_runs"]) if isinstance(plan, dict) else 0
+                plan_timeout = int(plan["timeout_seconds"]) if isinstance(plan, dict) else 0
+            except (TypeError, ValueError, KeyError):
+                plan = None
+                plan_version = plan_max_runs = plan_timeout = 0
+            if not isinstance(plan, dict) or not plan:
+                return AssistantValidationAuthorization(
+                    False, "invalid_target", 0, task.trace_json, 0
+                )
+            if plan.get("plan_digest") and str(plan["plan_digest"]) != validation_plan_digest(plan):
+                return AssistantValidationAuthorization(
+                    False, "invalid_target", 0, task.trace_json, 0
+                )
+            if plan_max_runs < 1 or max_runs < 1 or max_runs > plan_max_runs:
+                return AssistantValidationAuthorization(
+                    False, "invalid_target", 0, task.trace_json, 0
+                )
+            if expected_timeout_seconds is not None and plan_timeout != expected_timeout_seconds:
+                return AssistantValidationAuthorization(
+                    False, "invalid_target", 0, task.trace_json, 0
+                )
+            if expected_command is not None and str(plan.get("command", "")) != expected_command:
+                return AssistantValidationAuthorization(
+                    False, "invalid_target", 0, task.trace_json, 0
+                )
+            expected_plan_revision_id = (
+                str(plan.get("red_revision_id"))
+                if mode == "red"
+                else str(plan.get("green_revision_id"))
+            )
+            expected_plan_revision_digest = (
+                str(plan.get("red_revision_digest"))
+                if mode == "red"
+                else str(plan.get("green_revision_digest"))
+            )
+            if (
+                case_id != str(plan.get("case_id"))
+                or version_id != str(plan.get("version_id"))
+                or case_version != plan_version
+                or test_sha256 != str(plan.get("test_sha256"))
+                or expected_revision_id != expected_plan_revision_id
+                or expected_revision_digest != expected_plan_revision_digest
+            ):
+                return AssistantValidationAuthorization(
+                    False, "invalid_target", 0, task.trace_json, 0
                 )
             trace = json.loads(task.trace_json or "[]")
             if not isinstance(trace, list):
@@ -796,18 +859,28 @@ class SQLAlchemyStore:
             version = session.get(TestVersionRow, version_id)
             project = session.get(ProjectRow, task.project_id)
             revision = session.get(SourceRevisionRow, expected_revision_id)
+            red_revision = session.get(SourceRevisionRow, str(plan.get("red_revision_id")))
+            green_revision = session.get(SourceRevisionRow, str(plan.get("green_revision_id")))
             if (
                 case is None
                 or version is None
                 or project is None
                 or revision is None
+                or red_revision is None
+                or green_revision is None
                 or case.project_id != task.project_id
                 or version.case_id != case.id
-                or version.version != case_version
-                or case.current_version != case_version
+                or version.version != plan_version
+                or case.current_version != plan_version
                 or version.test_sha256 != test_sha256
                 or revision.project_id != task.project_id
                 or revision.digest != expected_revision_digest
+                or red_revision.project_id != task.project_id
+                or green_revision.project_id != task.project_id
+                or red_revision.digest != str(plan.get("red_revision_digest"))
+                or green_revision.digest != str(plan.get("green_revision_digest"))
+                or project.defect_revision_id != str(plan.get("red_revision_id"))
+                or project.fixed_revision_id != str(plan.get("green_revision_id"))
             ):
                 return AssistantValidationAuthorization(
                     False, "invalid_target", 0, task.trace_json, len(entries)
@@ -825,6 +898,7 @@ class SQLAlchemyStore:
                         "version_id": version_id,
                         "mode": mode,
                     },
+                    "plan_digest": str(plan.get("plan_digest", "")),
                     "run_id": run_id,
                     "status": "reserved",
                     "started_at": datetime.now(timezone.utc).isoformat(),
