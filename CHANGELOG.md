@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.6 — 2026-12-06
+
+- TF-O5: the confirmation plan and assistant scope now state the real boundary: the platform creates a fresh temporary workspace, copies the selected snapshot and writes the selected test/fixture there; the pytest child is resource-limited but is not a filesystem or network sandbox. Tests or code under test may still write outside the temporary directory or access the network; only trusted code should be run.
+- The confirmation page labels the validation as resource-limited, not sandboxed, and continues to show the persisted plan digest. The plan digest still covers `write_scope` and `network`; tests assert the confirmation text, the digest match, and the absence of the old absolute no-network claim.
+
 ## 0.1.5 — 2026-12-06
 
 - TF-O3b: the persisted confirmation plan is now the only validation authorization source. The store re-reads the task plan in the same transaction as the budget reservation and checks the test version/SHA-256, both red/green snapshot ids and digests, the current project pointers, and the run budget/timeout/command. A mismatch is rejected before a runner starts and requires a fresh confirmation.

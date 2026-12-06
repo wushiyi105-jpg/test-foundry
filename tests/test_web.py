@@ -344,6 +344,36 @@ def test_assistant_scope_run_and_apply(web_env):
     assert len(app.state.store.list_cases(project_id)) == 1
 
 
+def test_assistant_confirmation_page_explains_unsandboxed_runner(web_env):
+    client, app = web_env
+    project_id = create_project(client)
+    behavior_id = create_behavior(client, project_id)
+    case_id = create_case(client, project_id, behavior_id)
+    response = client.post(
+        "/app/assistant/tasks",
+        data={
+            "project_id": project_id,
+            "behavior_id": behavior_id,
+            "target_case_id": case_id,
+            "validation_authorized": "true",
+        },
+    )
+    assert response.status_code == 303
+    task_url = response.headers["location"]
+    task_id = task_url.split("task=")[1]
+    task = app.state.store.get_assistant_task(task_id)
+    plan = json.loads(task.context_json)["validation_plan"]
+    page = client.get(task_url)
+    assert page.status_code == 200
+    assert "计划摘要" in page.text
+    assert plan["plan_digest"] in page.text
+    assert "执行边界" in page.text
+    assert "不是文件系统沙箱" in page.text
+    assert "不隔离网络" in page.text
+    assert "只运行你信任的代码" in page.text
+    assert "受控 runner 不访问模型或外网" not in page.text
+
+
 def test_not_found(web_env):
     client, _ = web_env
     response = client.get("/app/runs/nope")

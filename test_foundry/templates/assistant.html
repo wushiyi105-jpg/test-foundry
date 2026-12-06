@@ -77,7 +77,7 @@
           <p class="small" style="margin:5px 0;">快照：{{ preview_data.revision }} · {{ preview_data.files|length }} 个文件</p>
           <div class="mono-small">文件清单：{{ preview_data.files|join(', ') }}</div>
           <div class="note small" style="margin-top:10px;">
-            <strong>受控验证：</strong>{{ '已授权，最多 2 次红/绿运行' if preview_data.validation_authorized else '未授权，助手只能读取' }}
+            <strong>受控验证（资源限制，不是安全沙箱）：</strong>{{ '已授权，最多 2 次红/绿运行' if preview_data.validation_authorized else '未授权，助手只能读取' }}
             <br>{{ preview_data.validation_scope }}
             {% if preview_data.validation_plan %}
             <div class="mono-small" style="margin-top:8px;line-height:1.7;">
@@ -89,7 +89,8 @@
               计划摘要：{{ preview_data.validation_plan.plan_digest }}<br>
               预算：最多 {{ preview_data.validation_plan.max_runs }} 次 · 超时 {{ preview_data.validation_plan.timeout_seconds }}s<br>
               命令：{{ preview_data.validation_plan.command }}<br>
-              写入：{{ preview_data.validation_plan.write_scope }}；{{ preview_data.validation_plan.network }}
+              执行边界：{{ preview_data.validation_plan.write_scope }}<br>
+              网络边界：{{ preview_data.validation_plan.network }}
             </div>
             {% endif %}
           </div>

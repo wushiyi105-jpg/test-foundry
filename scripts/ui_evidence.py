@@ -256,13 +256,18 @@ def main() -> None:
             page.select_option("#target_case_id", case_id)
             page.check("input[name=validation_authorized]")
             page.get_by_role("button", name="查看发送范围").click()
-            page.wait_for_selector("text=受控验证：")
+            page.wait_for_selector("text=执行边界")
             preview_text = page.locator("body").inner_text()
+            assert "受控验证（资源限制，不是安全沙箱）" in preview_text, preview_text[-2000:]
             assert "已授权，最多 2 次红/绿运行" in preview_text, preview_text[-2000:]
             assert "测试 SHA-256" in preview_text, preview_text[-2500:]
             assert "红快照" in preview_text and "绿快照" in preview_text, preview_text[-2500:]
             assert "计划摘要" in preview_text, preview_text[-2500:]
             assert "超时" in preview_text and "命令" in preview_text, preview_text[-2500:]
+            assert "不是文件系统沙箱" in preview_text, preview_text[-2500:]
+            assert "不隔离网络" in preview_text, preview_text[-2500:]
+            assert "只运行你信任的代码" in preview_text, preview_text[-2500:]
+            assert "受控 runner 不访问模型或外网" not in preview_text, preview_text[-2500:]
             screenshots.append(shot(page, "29-assistant-validation-scope-1280.png"))
             validation_task_id = page.url.split("task=")[1]
             prepared = httpx.get(f"{base}/exports/assistant/{validation_task_id}.json", timeout=10).json()
@@ -437,7 +442,7 @@ def main() -> None:
 
         summary = {
             "format": "test-foundry.ui-evidence.v1",
-            "version": "0.1.5",
+            "version": "0.1.6",
             "head": os.environ.get("GITHUB_SHA", "local"),
             "browser_engines": ["chromium"],
             "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -509,7 +514,7 @@ def main() -> None:
         )
         record = f"""# Test Foundry UI evidence
 
-- version: 0.1.5
+- version: 0.1.6
 - head: {summary["head"]}
 - project: {project_id}
 - case: {case_id}

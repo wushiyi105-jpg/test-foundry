@@ -88,9 +88,9 @@ jobs:
           from pathlib import Path
           from zipfile import ZipFile, ZIP_DEFLATED
           root = Path(".")
-          with ZipFile("test-foundry-0.1.5-ui-evidence.zip", "w", ZIP_DEFLATED) as archive:
+          with ZipFile("test-foundry-0.1.6-ui-evidence.zip", "w", ZIP_DEFLATED) as archive:
               for path in sorted(root.rglob("*")):
-                  if path.is_file() and path.name != "test-foundry-0.1.5-ui-evidence.zip":
+                  if path.is_file() and path.name != "test-foundry-0.1.6-ui-evidence.zip":
                       archive.write(path, path.as_posix())
           PY
       - uses: actions/upload-artifact@v4

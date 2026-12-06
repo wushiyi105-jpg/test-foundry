@@ -8,7 +8,7 @@ import pytest
 
 from test_foundry.adapters.db import ProjectRow, SourceRevisionRow
 from test_foundry.app.assistant import AssistantService
-from test_foundry.domain.quality import ValidationError
+from test_foundry.domain.quality import ValidationError, validation_plan_digest
 from test_foundry.domain.records import AIConfig, RunCase, ValidationRun
 from test_foundry.ports.services import ModelClient
 from tests.conftest import (
@@ -750,10 +750,17 @@ def test_confirmation_preview_includes_version_digests_command_and_limits(servic
     assert plan["red_revision_digest"]
     assert plan["green_revision_digest"]
     assert len(plan["plan_digest"]) == 64
+    assert plan["plan_digest"] == validation_plan_digest(plan)
     assert plan["max_runs"] == service.settings.max_validation_runs
     assert plan["timeout_seconds"] == service.settings.run_timeout_seconds
     assert "pytest" in plan["command"]
-    assert "不写项目源码" in plan["write_scope"]
+    assert "临时工作区" in plan["write_scope"]
+    assert "复制选定快照" in plan["write_scope"]
+    assert "不是文件系统沙箱" in plan["write_scope"]
+    assert "不隔离网络" in plan["network"]
+    assert "仍可能访问外网" in plan["network"]
+    assert "只运行你信任的代码" in plan["network"]
+    assert "不访问模型或外网" not in plan["network"]
 
 
 @pytest.mark.parametrize("mode,changed_pointer", [("red", "defect"), ("green", "fixed")])

@@ -147,6 +147,8 @@ class AssistantService:
             "validation_scope": (
                 "允许助手在本次规划中调用 validate_candidate，对已存在且已应用的目标测试执行红/绿验证；"
                 "最多 2 次，只能选择红或绿快照，不能传入 shell、命令、URL 或任意源码。"
+                "执行使用普通 pytest 子进程，只受超时、输出上限和进程树清理等资源限制，"
+                "不是文件系统或网络安全沙箱；请只运行你信任的代码。"
                 if validation_authorized
                 else "未授权受控验证；助手只能读行为、契约、源码和已有测试。"
             ),
@@ -453,8 +455,14 @@ class AssistantService:
             "max_runs": self.settings.max_validation_runs,
             "command": str(command)[:500],
             "timeout_seconds": self.settings.run_timeout_seconds,
-            "write_scope": "临时工作区；只写生成测试与 fixture，不写项目源码",
-            "network": "受控 runner 不访问模型或外网",
+            "write_scope": (
+                "平台为每次验证新建临时工作区，复制选定快照并写入测试/fixture；"
+                "普通 pytest 子进程不是文件系统沙箱，测试或被测代码仍可能改写临时目录之外的文件。"
+            ),
+            "network": (
+                "普通 pytest 子进程不隔离网络，测试或被测代码仍可能访问外网；"
+                "验证阶段平台自身不发起模型请求。只运行你信任的代码。"
+            ),
         }
         plan["plan_digest"] = validation_plan_digest(plan)
         return plan

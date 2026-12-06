@@ -91,7 +91,7 @@ artifact: junit.xml + test.py</pre></div>
   <aside class="panel dark">
     <div class="eyebrow" style="color:#ff9c86;">Boundary, stated plainly</div>
     <h3 style="color:#f0f4ef;margin:10px 0 12px;">这不是“AI 说测试已通过”。</h3>
-    <p style="color:#b7c4ba;font-size:.9rem;">判断、解释和生成都只是候选。真正的结论只来自受控 pytest 子进程、同一测试版本和两份不可变源码快照。普通子进程有超时和输出上限，但不是完整安全沙箱；单人本机版只应运行你信任的代码。</p>
+    <p style="color:#b7c4ba;font-size:.9rem;">判断、解释和生成都只是候选。真正的结论只来自受控 pytest 子进程、同一测试版本和两份不可变源码快照。普通子进程有超时和输出上限，但不是安全沙箱，也不隔离网络；单人本机版只应运行你信任的代码。</p>
     <div class="run-contract" style="margin-top:18px;"><b>single user</b> 无登录、无团队隔离<br><b>runner</b> tests/ · pytest · 30s · 200 KB<br><b>model</b> BYOK；保存 Key 不发请求</div>
   </aside>
 </section>

@@ -54,6 +54,8 @@ the observable record. The model is never given a generic execution tool.
 
 The application executes the tool and returns the observation to the model; the model chooses the next action from that observation. It cannot ask the runner to execute arbitrary code. If the model does not `finish` inside a tool step, the task is rejected rather than silently generating a proposal.
 
+The confirmation page and persisted plan describe the execution boundary, not a sandbox guarantee: the platform copies the selected snapshot into a fresh temporary workspace and writes the selected test/fixture there; the pytest child is resource-limited (timeout, output cap, process-tree cleanup) but does not isolate the filesystem or network. The page says that tests or code under test may still write outside the temporary directory or access the network and that only trusted code should be run; it keeps showing the plan digest for the authorization fields.
+
 `request_count` is incremented and persisted **before** each model request is sent, so timeouts, 429s and network failures are counted; a request that never leaves the process is not. Each request re-checks the captured configuration generation and refuses to send after a change or deletion.
 
 The branch is observable: with `BranchModel`, an empty `search_existing_tests` observation leads to `read_source_span`; a non-empty one leads to `read_contract`. CI runs both branches.

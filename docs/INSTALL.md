@@ -73,7 +73,7 @@ The Fernet key is generated under the runtime directory on first use. Do not com
 
 ## Supported inputs and exports
 
-Inputs are text source trees; binary files are skipped, maximum 100 files per snapshot and 200 KB per file. File symlinks are accepted only when their resolved target stays inside the selected directory; directory links and out-of-root links are rejected. Pytest is the only test framework in 0.1.5. A run selects only the confirmed test function in a fresh `tests/__tf_generated_<run>/test_regression.py` namespace, so an existing `tests/` tree and its `conftest.py` fixture remain intact; output is bounded while it streams rather than clipped after completion.
+Inputs are text source trees; binary files are skipped, maximum 100 files per snapshot and 200 KB per file. File symlinks are accepted only when their resolved target stays inside the selected directory; directory links and out-of-root links are rejected. Pytest is the only test framework in 0.1.6. A run selects only the confirmed test function in a fresh `tests/__tf_generated_<run>/test_regression.py` namespace, so an existing `tests/` tree and its `conftest.py` fixture remain intact; output is bounded while it streams rather than clipped after completion.
 
 Exports:
 
