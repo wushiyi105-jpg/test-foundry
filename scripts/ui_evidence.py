@@ -234,11 +234,18 @@ def main() -> None:
             page.check("input[name=validation_authorized]")
             page.get_by_role("button", name="查看发送范围").click()
             page.wait_for_selector("text=受控验证：")
+            preview_text = page.locator("body").inner_text()
+            assert "已授权，最多 2 次红/绿运行" in preview_text, preview_text[-2000:]
             validation_task_id = page.url.split("task=")[1]
+            prepared = httpx.get(f"{base}/exports/assistant/{validation_task_id}.json", timeout=10).json()
+            assert prepared["context"]["validation_authorized"] is True, prepared["context"]
+            target_context = prepared["context"].get("target_case") or {}
+            assert target_context.get("version_id"), prepared["context"]
             page.get_by_role("button", name="确认并请求模型").click()
             page.wait_for_selector("text=04 / Tool plan trace", timeout=120000)
-            page.wait_for_selector("text=validate_candidate", timeout=10000)
             screenshots.append(shot(page, "28-assistant-validation-1280.png"))
+            body_text = page.locator("body").inner_text()
+            assert "validate_candidate" in body_text, body_text[-2500:]
             page.goto(case_url, wait_until="networkidle")
             editor = page.locator("textarea[name=content]").first
             editor.fill(editor.input_value() + "\n# operator review: boundary checked\n")
