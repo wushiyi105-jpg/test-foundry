@@ -110,7 +110,7 @@ class SyntheticModelServer:
                         and isinstance(target, dict)
                         and target.get("version_id")
                     ):
-                        if observation is None:
+                        if not observation:
                             payload = {
                                 "action": "tool",
                                 "tool": "validate_candidate",
