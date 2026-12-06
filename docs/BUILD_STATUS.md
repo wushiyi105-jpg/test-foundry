@@ -28,16 +28,19 @@ Updated: 2026-12-06 (Asia/Shanghai)
 
 ## Verified in GitHub Actions
 
-The build is submitted for the public repository's GitHub Actions run for the final `0.1.3` commit. The
-formal overall report in `D:\agent-portfolio\reviews\test-foundry-20261205\DOUBAO_OVERALL_REPORT.md`
-records the exact commit, run/job IDs and artifact digests. At the time this file is committed, the
-same-SHA 0.1.3 run is the release gate; no local result is presented as that run.
+The build is verified in the public repository's GitHub Actions run
+[47616308446](https://github.com/wushiyi105-jpg/test-foundry/actions/runs/47616308446) at
+`406239674483f4a338d41fd385bc2f60a9e3fe82`. The formal overall report in
+`D:\agent-portfolio\reviews\test-foundry-20261205\DOUBAO_OVERALL_REPORT.md` records the same commit,
+job IDs and artifact digests. This file is committed after that run; the report cites the final
+documentation commit's same-SHA run as the release gate.
 
-- Pytest: the full defined suite executed on Python 3.10 and 3.12 with JUnit artifacts.
-- Wheel: installed outside the source tree; `test-foundry --help`, module entry point, templates and prompts were checked.
-- Browser: the full import -> behavior -> BYOK -> assistant -> apply -> authorized validation -> edit -> red -> green -> history -> export flow runs in Chromium; 1280/768/390 screenshots and new 360 Chromium workspace/settings/run screenshots plus the evidence zip are uploaded.
+- Pytest: 113 tests passed on Python 3.10 (job `145977108958`) and 3.12 (job `145977109181`), with JUnit artifacts `junit-3.10` (`sha256:d588bc20…`) and `junit-3.12` (`sha256:460dee2e…`).
+- Wheel: job `145977109188` installed the wheel outside the source tree and checked `test-foundry --help`, the module entry point, templates and prompts.
+- Browser: job `145977373011` ran the full import -> behavior -> BYOK -> assistant -> apply -> authorized validation -> edit -> red -> green -> history -> export flow in Chromium; 27 state/viewport screenshots plus the evidence zip are uploaded.
 - The ordinary browser flow records `read_behavior` -> `search_existing_tests` -> `finish` (4 assistant requests); the separate authorized validation flow records red `validate_candidate` -> red `reproduced` -> green `validate_candidate` -> green `passed` -> `finish` (4 assistant requests, 2 validation runs). The synthetic model records the redirect probe with zero forwarded requests and a masked key.
-- The first red/green pair uses the same test version and the same target function: red `reproduced`, green `passed`; the validation task uses the same target version and records both run ids. The browser run also audits 1280/768/390/360 horizontal overflow and keyboard skip-link focus.
+- Layout audits at 1280/768/390/360 all report `scrollWidth == innerWidth`; first Tab lands on the visible `.skip-link` with a 3px outline and Enter reaches `#main`.
+- UI artifact: id `15973423219`, size `10,899,055` bytes, digest `sha256:8a8b33e9ade297774a2b060e5feb246d260830e1e76d6918083dd2c91688ac76`.
 
 ## Not claimed
 
