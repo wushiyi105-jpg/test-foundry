@@ -12,6 +12,8 @@ from test_foundry.domain.quality import (
     RUN_ERROR,
     RUN_PASSED,
     RUN_REPRODUCED,
+    RUN_UNVERIFIED,
+    ParsedJUnit,
     classify_run,
     parse_junit,
     sha256_text,
@@ -121,6 +123,30 @@ def test_runner_truncated_junit_is_flagged(tmp_path: Path):
     )
     assert result.junit_truncated is True
     assert len(result.junit_xml.encode("utf-8")) <= 700
+
+
+def test_runner_parameterized_junit_stops_collection_at_budget(tmp_path: Path):
+    settings = replace(make_settings(tmp_path, timeout=20), max_output_bytes=3000)
+    labels = ", ".join(repr("case-" + "x" * 240 + str(index)) for index in range(40))
+    body = (
+        "import pytest\n\n"
+        f"@pytest.mark.parametrize('label', [{labels}])\n"
+        "def test_many(label):\n"
+        "    assert False, 'assert ' + 'detail-' + 'y' * 400\n"
+    )
+    result = LocalPytestRunner(settings).run(
+        files=(),
+        test_content=body,
+        fixture_content="",
+        target_name="test_many",
+        target_nodes=("test_many",),
+    )
+    assert result.junit_truncated is True
+    assert len(result.junit_xml.encode("utf-8")) <= 3200
+    assert (
+        classify_run("red", result.exit_code, ParsedJUnit((), 0, 0, 0, 0), ("test_many",))
+        == RUN_UNVERIFIED
+    )
 
 
 def test_runner_value_error_with_assert_word_is_not_reproduced(tmp_path: Path):

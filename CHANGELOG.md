@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- TF-R3b: the JUnit subprocess plugin now charges node ids, messages, exception text and collection errors against one run-wide byte budget. Once the budget is exhausted it retains no further reports and writes a truncation marker, so the service reports `unverified` instead of a credible pass. The plugin no longer stringifies arbitrary `longrepr` objects; pytest's own internal report construction remains outside this boundary and is not claimed to be a full memory sandbox.
+
 ## 0.1.2 — 2026-12-05
 
 - TF-R1: bind red/green conclusions to a named target test function; missing, skipped, duplicate, non-target, empty and unparseable JUnit results are `unverified`, not pass. Verification requires the same current version and same target set.

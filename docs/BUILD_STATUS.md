@@ -7,7 +7,8 @@ Updated: 2026-12-05 (Asia/Shanghai)
 - Import of immutable defect/fixed source pairs with containment, size and text limits; identical pairs rejected.
 - Project summary/contract; numbered behavior tree with source path/line and priority.
 - Append-only test/fixture versions with compare-and-swap; history diff.
-- Controlled pytest runner with fixed arguments, temporary workspace, 30s timeout, streamed 200 KB per-stream capture, JUnit read limit, process-tree termination and idempotent runs.
+- Controlled pytest runner with fixed arguments, temporary workspace, 30s timeout, streamed 200 KB per-stream capture, a run-wide JUnit collection budget and JUnit read limit, process-tree termination and idempotent runs.
+- The JUnit plugin charges node ids, messages, exception text and collection errors against one budget; once exhausted it stops retaining reports and writes a truncation marker, so the result is `unverified` rather than a credible pass. Arbitrary `longrepr` objects are not stringified; pytest's own report construction remains outside this boundary.
 - Target-bound red/green verification: only the named test function's actual assertion failure and actual pass count; missing/skipped/non-target/truncated evidence is `unverified`.
 - Stale-page rejection, run-key identity conflict, mid-run version change as `stale`, and conditional current-version status recomputation.
 - Startup recovery of `queued`/`running` runs and `running` assistant tasks as `interrupted`.
@@ -42,7 +43,7 @@ is the release gate; no local result is presented as that run.
 ## Not claimed
 
 - No real third-party model endpoint or real user key was used in acceptance.
-- The runner remains a resource-limited subprocess, **not a security sandbox**, and does not isolate the network.
+- The runner remains a resource-limited subprocess, **not a security sandbox**, and does not isolate the network. pytest may build a full `longrepr` before the plugin receives the report; that internal construction is not controlled by the budget.
 - No team login, multi-tenant permissions or production hosted execution exists in 0.1.2.
 - The author is Dazhao per the build instruction; the user's global preference says shiyi for all works. This conflict is recorded rather than silently resolved.
 
