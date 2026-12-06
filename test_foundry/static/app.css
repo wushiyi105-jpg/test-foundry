@@ -243,8 +243,8 @@ input:focus, textarea:focus, select:focus { border-color: var(--signal); box-sha
 .run-actions button { font-size: 0.76rem; padding: 8px; }
 .assert-row { border-bottom: 1px solid #354139; padding: 8px 0; }
 .assert-row:last-child { border-bottom: 0; }
-.assert-row strong { display: block; font: 0.7rem/1.4 var(--mono); }
-.assert-row span { font: 0.68rem/1.5 var(--mono); color: #a9b7ac; }
+.assert-row strong { display: block; font: 0.7rem/1.4 var(--mono); overflow-wrap: anywhere; word-break: break-all; }
+.assert-row span { font: 0.68rem/1.5 var(--mono); color: #a9b7ac; overflow-wrap: anywhere; }
 .assert-message { color: #ffab96 !important; white-space: pre-wrap; margin-top: 3px; }
 
 .detail-hero { padding: 30px 0; border-bottom: 1px solid var(--ink); display: flex; align-items: start; justify-content: space-between; gap: 24px; }
