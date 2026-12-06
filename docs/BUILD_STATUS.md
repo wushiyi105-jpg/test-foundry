@@ -1,6 +1,6 @@
 # Build status
 
-Updated: 2026-12-05 (Asia/Shanghai)
+Updated: 2026-12-06 (Asia/Shanghai)
 
 ## Implemented
 
@@ -13,7 +13,7 @@ Updated: 2026-12-05 (Asia/Shanghai)
 - Stale-page rejection, run-key identity conflict, mid-run version change as `stale`, and conditional current-version status recomputation.
 - Startup recovery of `queued`/`running` runs and `running` assistant tasks as `interrupted`.
 - BYOK OpenAI-compatible client with encrypted key, masked display, no redirects, explicit connection test.
-- Four assistant capabilities: scope preparation, atomic registered-tool planning, referenced judgment/generation, and one-transaction idempotent apply. Configuration generation is checked before every request; failures count; cancel wins over late completion.
+- Four assistant capabilities: scope preparation, atomic registered-tool planning, referenced judgment/generation, and one-transaction idempotent apply. The planner also has a user-authorized, bounded `validate_candidate` tool for a stored current target (red/green, max two runs, deterministic run key); without authorization it returns a denial observation. Configuration generation is checked before every request; failures count; cancel wins over late completion.
 - FastAPI/Jinja product with landing, dashboard, import, workspace, run detail, history, assistant (including cancel), profile, settings, AI settings, help, 404; desktop/tablet/mobile layout.
 - Alembic initial and guard migrations, CLI, wheel packaging, GitHub Actions CI and synthetic model HTTP server.
 
@@ -21,33 +21,32 @@ Updated: 2026-12-05 (Asia/Shanghai)
 
 - `uv lock --python 3.12` completed; `uv sync --locked --extra dev` completed.
 - `ruff check .` passed.
-- `mypy test_foundry` passed (22 source files).
+- `mypy test_foundry` passed (23 source files).
 - `python -m compileall test_foundry tests migrations` passed.
 - `create_app()` instantiated 34 route objects; template compilation uses the app's registered Jinja filters.
 - Alembic `upgrade head` -> `downgrade base` -> `upgrade head` passed for the new `9a1f4c2d7b30` migration.
-- Local pytest: 88 passed, 4 warnings (Python 3.12). These local results are not a substitute for the GitHub Actions run.
 
 ## Verified in GitHub Actions
 
-The build is verified in the public repository's GitHub Actions run for the final `0.1.2` commit. The
-formal fix report in `D:\agent-portfolio\reviews\test-foundry-20261205\DOUBAO_FIX_REPORT.md` records
-the exact commit, run/job IDs and artifact digests. At the time this file is committed, the 0.1.2 run
-is the release gate; no local result is presented as that run.
+The build is submitted for the public repository's GitHub Actions run for the final `0.1.3` commit. The
+formal overall report in `D:\agent-portfolio\reviews\test-foundry-20261205\DOUBAO_OVERALL_REPORT.md`
+records the exact commit, run/job IDs and artifact digests. At the time this file is committed, the
+same-SHA 0.1.3 run is the release gate; no local result is presented as that run.
 
 - Pytest: the full defined suite executed on Python 3.10 and 3.12 with JUnit artifacts.
 - Wheel: installed outside the source tree; `test-foundry --help`, module entry point, templates and prompts were checked.
-- Browser: the full import -> behavior -> BYOK -> assistant -> apply -> edit -> red -> green -> history -> export flow ran in Chromium; 1280/768/390 screenshots and the 360 mobile screenshot (Firefox, because the observed headless Chromium layout floor was 380px) plus the evidence zip are uploaded.
-- The browser flow's synthetic model records two read tools and three planner steps (the third is `finish`), 4 assistant requests, 5 model requests, a redirect probe with zero forwarded requests, and a masked key.
-- The first red/green pair uses the same test version and the same target function: red `reproduced`, green `passed`; the evidence records both target ids.
+- Browser: the full import -> behavior -> BYOK -> assistant -> apply -> authorized validation -> edit -> red -> green -> history -> export flow runs in Chromium; 1280/768/390 screenshots and new 360 Chromium workspace/settings/run screenshots plus the evidence zip are uploaded.
+- The ordinary browser flow records `read_behavior` -> `search_existing_tests` -> `finish` (4 assistant requests); the separate authorized validation flow records red `validate_candidate` -> red `reproduced` -> green `validate_candidate` -> green `passed` -> `finish` (4 assistant requests, 2 validation runs). The synthetic model records the redirect probe with zero forwarded requests and a masked key.
+- The first red/green pair uses the same test version and the same target function: red `reproduced`, green `passed`; the validation task uses the same target version and records both run ids. The browser run also audits 1280/768/390/360 horizontal overflow and keyboard skip-link focus.
 
 ## Not claimed
 
 - No real third-party model endpoint or real user key was used in acceptance.
 - The runner remains a resource-limited subprocess, **not a security sandbox**, and does not isolate the network. pytest may build a full `longrepr` before the plugin receives the report; that internal construction is not controlled by the budget.
-- No team login, multi-tenant permissions or production hosted execution exists in 0.1.2.
+- No team login, multi-tenant permissions or production hosted execution exists in 0.1.3.
 - The author is Dazhao per the build instruction; the user's global preference says shiyi for all works. This conflict is recorded rather than silently resolved.
 
 ## Next gate
 
-Tag the exact verified commit as `v0.1.2` and publish release notes after the same-SHA CI run is green.
+Tag the exact verified commit as `v0.1.3` and publish release notes after the same-SHA CI run is green.
 Do not move an existing tag or reuse a version for later changes.

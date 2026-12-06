@@ -12,7 +12,8 @@ Before any request, `prepare_scope` builds:
 - the selected behavior node with expected result and source location;
 - the defect snapshot's text-file inventory (names and hashes, not unreferenced contents);
 - only the selected source line span;
-- the explicit "send scope" shown to the user.
+- the explicit "send scope" shown to the user;
+- whether the user authorized at most two controlled validation runs for a target case.
 
 Request count is 0. The user must confirm before the model is called. Unselected file bodies, the API key and other projects are not included. `prepare_task` stores the current configuration generation, a hash of the base URL, model, encrypted key and update time; the task is bound to that generation.
 
@@ -30,6 +31,19 @@ The planner has at most **3 tool steps** and at most **4 total model requests**.
 | `search_existing_tests` | matching test names/content in the chosen snapshot |
 | `read_source_span` | a validated line span from a chosen snapshot |
 | `read_contract` | the project contract text |
+| `validate_candidate` | only when the user checked validation authorization and supplied a current target case/version: one red or green run through the same service binding, with at most two runs per task |
+
+`validate_candidate` accepts only `case_id`, `version_id` and `mode`; it rejects a mode other than
+`red`/`green`, resolves the project and snapshot on the server, and never accepts a shell, URL or
+source body from the model. An unauthorized call returns a denial observation and runs nothing.
+The run uses a deterministic `assistant:<task>:<case>:<version>:<mode>` key, so a duplicate tool
+call is idempotent and cannot bind a different target or revision. The observation includes the
+run id, status, summary, exit code, duration, target node ids and bounded per-case results; it is
+also written to the trace as type `validation`. A task can observe red then green and change its
+next behavior from another validation to `finish` or to a source read. At most two validation runs
+are allowed; the count is derived from the persisted trace, so a retry cannot reset it. A process
+crash during a run is recovered by the normal interrupted-run/task path; the trace and run id are
+the observable record. The model is never given a generic execution tool.
 
 The application executes the tool and returns the observation to the model; the model chooses the next action from that observation. It cannot ask the runner to execute arbitrary code. If the model does not `finish` inside a tool step, the task is rejected rather than silently generating a proposal.
 
@@ -53,7 +67,9 @@ Validation is strict:
 - start/end must be positive and within the real file line count;
 - a missing/empty ref, an out-of-scope file or an invalid span moves the task to `error` and creates no candidate.
 
-The generated test is always shown as an editable draft. It is never auto-run.
+The generated test is always shown as an editable draft. It is never auto-run. A separately authorized
+`validate_candidate` call can run an already stored/current target version, which is how the planner
+observes real red/green results without turning the generated draft into an automatic execution.
 
 ## 4. Apply to a test draft
 
@@ -73,11 +89,11 @@ Keys are encrypted by `KeyVault` with a locally generated Fernet key. The page s
 
 `scripts/synthetic_model.py` is a local OpenAI-compatible server with `/metrics` and a deliberate `/redirect` probe. `scripts/ui_evidence.py` uses it to exercise the real HTTP path, records the assistant task trace, exports the test and JUnit, and captures four viewport classes. It is intended for CI and does not use a real model key.
 
-Expected synthetic browser trace: `read_behavior` -> `search_existing_tests` -> `finish` (two read tools, three planner steps); request count 4, with five model requests total including the explicit connection test. The `BranchModel` test separately drives an empty search to `read_source_span` and a non-empty search to `read_contract`, proving that the next action depends on the observation. Redirect probe: target requests 0, no Authorization received at the target.
+Expected synthetic browser traces: the ordinary assistant is `read_behavior` -> `search_existing_tests` -> `finish` (two read tools, three planner steps; request count 4). The separate authorized validation task is `validate_candidate(red)` -> observe `reproduced` -> `validate_candidate(green)` -> observe `passed` -> `finish` (two validation runs, request count 4). It proves the next tool depends on the real run status, not a canned trace. The `BranchModel` unit test separately drives an empty search to `read_source_span` and a non-empty search to `read_contract`; the validation unit tests cover an unauthorized denial and an `unexpected_pass` observation that changes the next tool. Redirect probe: target requests 0, no Authorization received at the target.
 
 ## Limits
 
 - Not a code-writing agent with arbitrary tools; the tool list is closed.
-- Not a test executor: only the user's explicit run button invokes pytest.
+- Not a general test executor: pytest runs only from the explicit workspace button or a separately authorized `validate_candidate` tool, never from arbitrary model input.
 - Model quality is not guaranteed; references make review possible, not correctness automatic.
 - The endpoint is user-supplied. The app cannot verify that a third-party provider will not retain prompts.

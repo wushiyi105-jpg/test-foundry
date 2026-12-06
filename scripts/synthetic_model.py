@@ -101,7 +101,53 @@ class SyntheticModelServer:
                     self._json({"choices": [{"message": {"content": json.dumps({"ok": True})}}]})
                     return
                 if schema == "plan_step":
-                    if assistant_turns == 0:
+                    context = _context(messages)
+                    target = context.get("target_case") if isinstance(context, dict) else None
+                    observation = _last_observation(messages)
+                    if (
+                        isinstance(context, dict)
+                        and context.get("validation_authorized")
+                        and isinstance(target, dict)
+                        and target.get("version_id")
+                    ):
+                        if observation is None:
+                            payload = {
+                                "action": "tool",
+                                "tool": "validate_candidate",
+                                "arguments": {
+                                    "case_id": target["id"],
+                                    "version_id": target["version_id"],
+                                    "mode": "red",
+                                },
+                                "reason": "先确认目标测试在缺陷快照上复现",
+                            }
+                        elif observation.get("mode") == "red" and observation.get("status") == "reproduced":
+                            payload = {
+                                "action": "tool",
+                                "tool": "validate_candidate",
+                                "arguments": {
+                                    "case_id": target["id"],
+                                    "version_id": target["version_id"],
+                                    "mode": "green",
+                                },
+                                "reason": "红灯已复现，继续验证同一测试在修复快照上转绿",
+                            }
+                        elif observation.get("mode") == "green" and observation.get("status") == "passed":
+                            payload = {"action": "finish", "reason": "红绿结果均已读到，证据足够"}
+                        elif observation.get("status") in {"still_failing", "unexpected_pass", "error"}:
+                            payload = {
+                                "action": "tool",
+                                "tool": "read_source_span",
+                                "arguments": {
+                                    "path": "src/demo_shop/shipping.py",
+                                    "start": 1,
+                                    "end": 10,
+                                },
+                                "reason": "验证结果异常，补读实现后再决定候选",
+                            }
+                        else:
+                            payload = {"action": "finish", "reason": "受控验证已返回，结束规划"}
+                    elif assistant_turns == 0:
                         payload = {
                             "action": "tool",
                             "tool": "read_behavior",
@@ -174,6 +220,33 @@ def _counts(requests: list[dict[str, Any]]) -> dict[str, int]:
         schema = str(item.get("schema", "unknown"))
         counts[schema] = counts.get(schema, 0) + 1
     return counts
+
+
+def _context(messages: list[dict[str, Any]]) -> dict[str, Any]:
+    for item in messages:
+        if not isinstance(item, dict) or item.get("role") != "user":
+            continue
+        try:
+            value = json.loads(str(item.get("content", "")))
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict) and "validation_authorized" in value:
+            return value
+    return {}
+
+
+def _last_observation(messages: list[dict[str, Any]]) -> dict[str, Any]:
+    if not messages:
+        return {}
+    content = str(messages[-1].get("content", ""))
+    prefix = "TOOL OBSERVATION\n"
+    if not content.startswith(prefix):
+        return {}
+    try:
+        value = json.loads(content[len(prefix) :])
+    except json.JSONDecodeError:
+        return {}
+    return value if isinstance(value, dict) else {}
 
 
 def main() -> None:

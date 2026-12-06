@@ -64,6 +64,7 @@ def create_app(
         store=store,
         settings=settings,
         model_factory=model_factory or default_model_factory,
+        validation_service=service,
     )
 
     app = FastAPI(title="Test Foundry", version=__version__, docs_url=None, redoc_url=None)
@@ -499,6 +500,7 @@ def create_app(
         project_id: str = Form(...),
         behavior_id: str = Form(...),
         target_case_id: str = Form(""),
+        validation_authorized: bool = Form(False),
     ) -> Response:
         try:
             project = store.get_project(project_id)
@@ -509,6 +511,7 @@ def create_app(
                 behavior_id=behavior_id,
                 revision_id=project.defect_revision_id,
                 target_case_id=target_case_id or None,
+                validation_authorized=validation_authorized,
             )
         except ValidationError as exc:
             return redirect("/app/assistant", project=project_id, behavior=behavior_id, error=str(exc))

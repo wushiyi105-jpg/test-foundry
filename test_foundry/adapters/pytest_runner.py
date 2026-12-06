@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import secrets
 import signal
 import subprocess
 import sys
@@ -19,14 +20,32 @@ READ_CHUNK = 8192
 KILL_GRACE_SECONDS = 8
 
 
+def _new_generated_namespace(tests_dir: Path) -> Path:
+    """Create a fresh child of ``tests`` so generated files never overwrite.
+
+    The unique directory keeps the project's own ``tests/test_regression.py`` and
+    ``tests/conftest.py`` intact while allowing pytest's normal conftest
+    discovery to load the project fixtures at the parent level.
+    """
+    tests_dir.mkdir(parents=True, exist_ok=True)
+    for _ in range(8):
+        namespace = tests_dir / f"__tf_generated_{secrets.token_hex(6)}"
+        try:
+            namespace.mkdir(parents=False, exist_ok=False)
+        except FileExistsError:
+            continue
+        return namespace
+    raise RuntimeError("could not allocate a generated test namespace")
+
+
 class LocalPytestRunner:
     """Resource-limited local subprocess. This is not a security sandbox."""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self.command = (
-            "python -m pytest tests/test_regression.py::<target> -q -s --maxfail=5 "
-            "-p no:cacheprovider -p test_foundry.adapters.junit_plugin"
+            "python -m pytest tests/__tf_generated_<run>/test_regression.py::<target> -q -s "
+            "--maxfail=5 -p no:cacheprovider -p test_foundry.adapters.junit_plugin"
         )
 
     def run(
@@ -48,10 +67,11 @@ class LocalPytestRunner:
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 destination.write_text(item.content, encoding="utf-8")
             tests_dir = root / "tests"
-            tests_dir.mkdir()
-            (tests_dir / "test_regression.py").write_text(test_content, encoding="utf-8")
+            namespace = _new_generated_namespace(tests_dir)
+            test_rel = namespace.relative_to(root).as_posix() + "/test_regression.py"
+            (namespace / "test_regression.py").write_text(test_content, encoding="utf-8")
             if fixture_content.strip():
-                (tests_dir / "conftest.py").write_text(fixture_content, encoding="utf-8")
+                (namespace / "conftest.py").write_text(fixture_content, encoding="utf-8")
             junit_path = root / "junit.xml"
             env = {
                 "PATH": os.environ.get("PATH", ""),
@@ -71,7 +91,7 @@ class LocalPytestRunner:
             nodes = tuple(item for item in target_nodes if item.strip())
             if not nodes:
                 nodes = test_functions(test_content)
-            selectors = [f"tests/test_regression.py::{name}" for name in nodes] or ["tests"]
+            selectors = [f"{test_rel}::{name}" for name in nodes] or [test_rel]
             command = [
                 sys.executable,
                 "-m",

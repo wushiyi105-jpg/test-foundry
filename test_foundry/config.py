@@ -19,6 +19,7 @@ class Settings:
     max_source_bytes: int = 200_000
     max_test_bytes: int = 50_000
     max_model_requests: int = 4
+    max_validation_runs: int = 2
 
 
 def settings_from_env() -> Settings:

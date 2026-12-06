@@ -8,7 +8,7 @@ import pytest
 
 from test_foundry.app.assistant import AssistantService
 from test_foundry.domain.quality import ValidationError
-from test_foundry.domain.records import AIConfig
+from test_foundry.domain.records import AIConfig, RunCase, ValidationRun
 from test_foundry.ports.services import ModelClient
 from tests.conftest import (
     PROPOSAL,
@@ -26,6 +26,7 @@ def make_assistant(service, model: ModelClient, generation=None) -> AssistantSer
         settings=service.settings,
         model_factory=lambda _config: model,
         config_generation=generation,
+        validation_service=service,
     )
 
 
@@ -539,3 +540,163 @@ def test_retry_cannot_exceed_cumulative_request_budget(service):
     assert saved.status == "error"
     assert saved.request_count == 2
     assert model.calls == 1
+
+class FakeValidationService:
+    def __init__(self, statuses: dict[str, str] | None = None) -> None:
+        self.statuses = statuses or {"red": "reproduced", "green": "passed"}
+        self.calls: list[dict[str, object]] = []
+
+    def start_run(self, **kwargs):
+        self.calls.append(dict(kwargs))
+        mode = str(kwargs["mode"])
+        status = self.statuses[mode]
+        run = ValidationRun(
+            id="run-" + mode,
+            project_id=str(kwargs["project_id"]),
+            case_id=str(kwargs["case_id"]),
+            version_id=str(kwargs["version_id"]),
+            revision_id=str(kwargs["revision_id"]),
+            mode=mode,
+            status=status,
+            command="pytest generated",
+            exit_code=1 if mode == "red" else 0,
+            duration_ms=12,
+            summary=status,
+            stdout="",
+            stderr="",
+            junit_xml="",
+            run_key=str(kwargs["run_key"]),
+            created_at="2026-12-06T00:00:00+00:00",
+            finished_at="2026-12-06T00:00:01+00:00",
+            cases=(RunCase("tests.test_regression::test_boundary", "failed" if mode == "red" else "passed", ""),),
+            target_nodeids=("test_boundary",),
+        )
+        return run, True
+
+
+def test_authorized_validation_tool_feeds_red_then_green_and_records_runs(service):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    case = add_case(service, project, behavior.id)
+    fake = FakeValidationService()
+    model = ScriptedModel(
+        [
+            plan_tool("validate_candidate", {"case_id": case.id, "version_id": service.store.list_versions(case.id)[0].id, "mode": "red"}),
+            plan_tool("validate_candidate", {"case_id": case.id, "version_id": service.store.list_versions(case.id)[0].id, "mode": "green"}),
+            {"action": "finish", "reason": "red и green observed"},
+            json.loads(json.dumps(PROPOSAL)),
+        ]
+    )
+    assistant = make_assistant(service, model)
+    assistant.validation_service = fake
+    task = assistant.prepare_task(
+        project_id=project.id,
+        behavior_id=behavior.id,
+        revision_id=project.defect_revision_id,
+        target_case_id=case.id,
+        validation_authorized=True,
+    )
+    completed = assistant.execute_task(task.id)
+    trace = json.loads(completed.trace_json)
+    assert [item["type"] for item in trace] == ["validation", "validation", "finish"]
+    assert [item["observation"]["status"] for item in trace[:2]] == ["reproduced", "passed"]
+    assert len(fake.calls) == 2
+    assert [item["mode"] for item in fake.calls] == ["red", "green"]
+    assert all(item["run_key"].startswith("assistant:") for item in fake.calls)
+
+
+def test_validation_tool_is_denied_without_user_authorization(service):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    case = add_case(service, project, behavior.id)
+    version_id = service.store.list_versions(case.id)[0].id
+    fake = FakeValidationService()
+    model = ScriptedModel(
+        [
+            plan_tool("validate_candidate", {"case_id": case.id, "version_id": version_id, "mode": "red"}),
+            {"action": "finish", "reason": "denied; finish without running"},
+            json.loads(json.dumps(PROPOSAL)),
+        ]
+    )
+    assistant = make_assistant(service, model)
+    assistant.validation_service = fake
+    task = assistant.prepare_task(
+        project_id=project.id,
+        behavior_id=behavior.id,
+        revision_id=project.defect_revision_id,
+        target_case_id=case.id,
+        validation_authorized=False,
+    )
+    completed = assistant.execute_task(task.id)
+    trace = json.loads(completed.trace_json)
+    assert trace[0]["type"] == "tool"
+    assert trace[0]["observation"]["allowed"] is False
+    assert "未授权" in trace[0]["observation"]["reason"]
+    assert fake.calls == []
+
+
+def test_validation_tool_rejects_a_different_case_than_the_confirmed_target(service):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    case = add_case(service, project, behavior.id)
+    other = add_case(service, project, behavior.id)
+    fake = FakeValidationService()
+    model = ScriptedModel(
+        [
+            plan_tool(
+                "validate_candidate",
+                {
+                    "case_id": other.id,
+                    "version_id": service.store.list_versions(other.id)[0].id,
+                    "mode": "red",
+                },
+            ),
+            {"action": "finish", "reason": "the unconfirmed target was rejected"},
+            json.loads(json.dumps(PROPOSAL)),
+        ]
+    )
+    assistant = make_assistant(service, model)
+    assistant.validation_service = fake
+    task = assistant.prepare_task(
+        project_id=project.id,
+        behavior_id=behavior.id,
+        revision_id=project.defect_revision_id,
+        target_case_id=case.id,
+        validation_authorized=True,
+    )
+    completed = assistant.execute_task(task.id)
+    trace = json.loads(completed.trace_json)
+    assert trace[0]["type"] == "tool"
+    assert trace[0]["observation"]["status"] == "rejected"
+    assert "目标测试版本" in trace[0]["observation"]["reason"]
+    assert fake.calls == []
+
+
+def test_validation_observation_changes_follow_up_tool(service):
+    project = make_project(service)
+    behavior = add_behavior(service, project)
+    case = add_case(service, project, behavior.id)
+    version_id = service.store.list_versions(case.id)[0].id
+    fake = FakeValidationService({"red": "unexpected_pass", "green": "passed"})
+    model = ScriptedModel(
+        [
+            plan_tool("validate_candidate", {"case_id": case.id, "version_id": version_id, "mode": "red"}),
+            plan_tool("read_source_span", {"path": "src/demo_shop/shipping.py", "start": 1, "end": 10}),
+            {"action": "finish", "reason": "unexpected pass checked"},
+            json.loads(json.dumps(PROPOSAL)),
+        ]
+    )
+    assistant = make_assistant(service, model)
+    assistant.validation_service = fake
+    task = assistant.prepare_task(
+        project_id=project.id,
+        behavior_id=behavior.id,
+        revision_id=project.defect_revision_id,
+        target_case_id=case.id,
+        validation_authorized=True,
+    )
+    completed = assistant.execute_task(task.id)
+    trace = json.loads(completed.trace_json)
+    assert [item["type"] for item in trace] == ["validation", "tool", "finish"]
+    assert trace[0]["observation"]["status"] == "unexpected_pass"
+    assert trace[1]["tool"] == "read_source_span"

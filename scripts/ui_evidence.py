@@ -57,6 +57,62 @@ def shot(page: Page, name: str) -> dict[str, object]:
     return {"name": name, "bytes": path.stat().st_size, "width": width, "height": height, "sha256": sha256(path)}
 
 
+def audit_layout(page: Page, label: str) -> dict[str, object]:
+    value = page.evaluate(
+        """() => {
+          const doc = document.documentElement;
+          const body = document.body;
+          return {
+            innerWidth: window.innerWidth,
+            htmlScrollWidth: doc.scrollWidth,
+            bodyScrollWidth: body.scrollWidth,
+            clientWidth: doc.clientWidth,
+          };
+        }"""
+    )
+    overflow = max(int(value["htmlScrollWidth"]), int(value["bodyScrollWidth"])) > int(
+        value["innerWidth"]
+    ) + 1
+    assert not overflow, (label, value)
+    return {"label": label, "overflow": False, **value}
+
+
+def accessibility_probe(page: Page, base: str) -> dict[str, object]:
+    page.goto(base, wait_until="networkidle")
+    page.keyboard.press("Tab")
+    first = page.evaluate(
+        """() => {
+          const el = document.activeElement;
+          const style = el ? getComputedStyle(el) : null;
+          return {
+            tag: el ? el.tagName : "",
+            className: el ? String(el.className) : "",
+            text: el ? (el.textContent || "").trim().slice(0, 80) : "",
+            href: el && el.getAttribute ? el.getAttribute("href") : "",
+            outlineStyle: style ? style.outlineStyle : "",
+            outlineWidth: style ? style.outlineWidth : "",
+            boxShadow: style ? style.boxShadow : "",
+          };
+        }"""
+    )
+    assert first["tag"] == "A", first
+    assert "skip-link" in str(first["className"]), first
+    assert first["href"] == "#main", first
+    assert first["outlineStyle"] != "none" and first["outlineWidth"] != "0px", first
+    page.keyboard.press("Enter")
+    assert page.url.endswith("#main"), page.url
+    page.goto(base, wait_until="networkidle")
+    page.keyboard.press("Tab")
+    page.keyboard.press("Tab")
+    second = page.evaluate(
+        """() => {
+          const el = document.activeElement;
+          return {tag: el ? el.tagName : "", text: el ? (el.textContent || "").trim().slice(0, 80) : ""};
+        }"""
+    )
+    return {"first_tab": first, "second_tab": second, "skip_target": "#main"}
+
+
 def write_download(client: httpx.Client, url: str, name: str) -> dict[str, object]:
     response = client.get(url)
     response.raise_for_status()
@@ -100,6 +156,7 @@ def main() -> None:
         stderr=subprocess.STDOUT,
     )
     screenshots: list[dict[str, object]] = []
+    audits: list[dict[str, object]] = []
     try:
         wait_http(f"{base}/healthz")
         with sync_playwright() as playwright:
@@ -168,12 +225,26 @@ def main() -> None:
             case_url = base + str(link.get_attribute("href"))
             assert case_url
             case_id = case_url.split("case=")[1].split("&")[0]
-            page.goto(case_url, wait_until="networkidle")
 
+            page.goto(
+                f"{base}/app/assistant?project={project_id}&behavior={behavior_id}",
+                wait_until="networkidle",
+            )
+            page.select_option("#target_case_id", case_id)
+            page.check("input[name=validation_authorized]")
+            page.get_by_role("button", name="查看发送范围").click()
+            page.wait_for_selector("text=受控验证：")
+            validation_task_id = page.url.split("task=")[1]
+            page.get_by_role("button", name="确认并请求模型").click()
+            page.wait_for_selector("text=04 / Tool plan trace", timeout=120000)
+            page.wait_for_selector("text=validate_candidate", timeout=10000)
+            screenshots.append(shot(page, "28-assistant-validation-1280.png"))
+            page.goto(case_url, wait_until="networkidle")
             editor = page.locator("textarea[name=content]").first
             editor.fill(editor.input_value() + "\n# operator review: boundary checked\n")
             page.locator(".tab-panel.active button[type=submit]").first.click()
             page.wait_for_selector("text=v2")
+            audits.append(audit_layout(page, "workspace-1280"))
             screenshots.append(shot(page, "11-workspace-v2-1280.png"))
             workspace_with_case = page.url
 
@@ -208,6 +279,7 @@ def main() -> None:
 
             page.set_viewport_size({"width": 768, "height": 1000})
             page.goto(workspace_with_case, wait_until="networkidle")
+            audits.append(audit_layout(page, "workspace-768"))
             screenshots.append(shot(page, "19-workspace-768.png"))
 
             mobile390 = browser.new_context(
@@ -219,6 +291,7 @@ def main() -> None:
             )
             page390 = mobile390.new_page()
             page390.goto(workspace_with_case, wait_until="networkidle")
+            audits.append(audit_layout(page390, "workspace-390"))
             screenshots.append(shot(page390, "20-workspace-390.png"))
             page390.goto(red_url, wait_until="networkidle")
             screenshots.append(shot(page390, "22-red-run-390.png"))
@@ -227,8 +300,7 @@ def main() -> None:
             page390.goto(base, wait_until="networkidle")
             screenshots.append(shot(page390, "24-landing-390.png"))
 
-            mobile360_browser = playwright.firefox.launch()
-            mobile360 = mobile360_browser.new_context(
+            mobile360 = browser.new_context(
                 viewport={"width": 360, "height": 800},
                 screen={"width": 360, "height": 800},
                 is_mobile=True,
@@ -237,13 +309,20 @@ def main() -> None:
             )
             page360 = mobile360.new_page()
             page360.goto(workspace_with_case, wait_until="networkidle")
-            screenshots.append(shot(page360, "21-workspace-360.png"))
+            audits.append(audit_layout(page360, "workspace-360"))
+            screenshots.append(shot(page360, "25-workspace-360.png"))
+            page360.goto(f"{base}/app/settings", wait_until="networkidle")
+            audits.append(audit_layout(page360, "settings-360"))
+            screenshots.append(shot(page360, "26-settings-360.png"))
+            page360.goto(red_url, wait_until="networkidle")
+            audits.append(audit_layout(page360, "red-run-360"))
+            screenshots.append(shot(page360, "27-red-run-360.png"))
             mobile390.close()
             mobile360.close()
-            mobile360_browser.close()
 
             page.goto(f"{base}/app/settings/ai", wait_until="networkidle")
             api_key_visible = API_SECRET in page.content()
+            accessibility = accessibility_probe(page, base)
             browser.close()
 
         client = httpx.Client(base_url=base, timeout=30)
@@ -259,8 +338,26 @@ def main() -> None:
             assert item["width"] == expected, (name, item["width"], expected)
         project_export = client.get(f"/exports/projects/{project_id}.json").json()
         assistant_export = client.get(f"/exports/assistant/{task_id}.json").json()
+        assistant_validation_export = client.get(
+            f"/exports/assistant/{validation_task_id}.json"
+        ).json()
         red_junit = write_download(client, f"/exports/runs/{red_id}/junit.xml", "junit-red.xml")
         green_junit = write_download(client, f"/exports/runs/{green_id}/junit.xml", "junit-green.xml")
+        validation_trace = [
+            item for item in assistant_validation_export["trace"] if item.get("type") == "validation"
+        ]
+        assert len(validation_trace) == 2, validation_trace
+        validation_runs = {
+            item["observation"]["mode"]: item["observation"] for item in validation_trace
+        }
+        validation_junits = {
+            mode: write_download(
+                client,
+                f"/exports/runs/{observation['run_id']}/junit.xml",
+                f"junit-assistant-{mode}.xml",
+            )
+            for mode, observation in validation_runs.items()
+        }
         test_file = write_download(client, f"/exports/cases/{case_id}/test.py?version=2", "test-regression-v2.py")
         fixture_file = write_download(client, f"/exports/cases/{case_id}/conftest.py?version=2", "conftest-v2.py")
         (ARTIFACTS / "project-export.json").write_text(
@@ -269,8 +366,14 @@ def main() -> None:
         (ARTIFACTS / "assistant-task.json").write_text(
             json.dumps(assistant_export, ensure_ascii=False, indent=2), encoding="utf-8"
         )
+        (ARTIFACTS / "assistant-validation-task.json").write_text(
+            json.dumps(assistant_validation_export, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
 
-        runs = {run["mode"]: run for run in project_export["cases"][0]["runs"]}
+        runs: dict[str, dict[str, object]] = {}
+        for run in project_export["cases"][0]["runs"]:
+            runs.setdefault(str(run["mode"]), run)
         assert runs["red"]["status"] == "reproduced", runs
         assert runs["green"]["status"] == "passed", runs
         assert runs["red"]["version_id"] == runs["green"]["version_id"]
@@ -282,6 +385,12 @@ def main() -> None:
             "search_existing_tests",
         ]
         assert assistant_export["request_count"] == 4
+        assert [item["observation"]["status"] for item in validation_trace] == [
+            "reproduced",
+            "passed",
+        ]
+        assert [item["observation"]["mode"] for item in validation_trace] == ["red", "green"]
+        assert assistant_validation_export["request_count"] == 4
 
         from test_foundry.adapters.model_api import ModelError, OpenAICompatibleClient
 
@@ -293,14 +402,28 @@ def main() -> None:
 
         summary = {
             "format": "test-foundry.ui-evidence.v1",
-            "version": "0.1.2",
+            "version": "0.1.3",
             "head": os.environ.get("GITHUB_SHA", "local"),
-            "browser_engines": ["chromium", "firefox-360-only"],
+            "browser_engines": ["chromium"],
             "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "project_id": project_id,
             "case_id": case_id,
             "task_id": task_id,
+            "validation_task_id": validation_task_id,
             "run_ids": {"red": red_id, "green": green_id},
+            "validation": {
+                "run_ids": {
+                    mode: observation["run_id"]
+                    for mode, observation in validation_runs.items()
+                },
+                "statuses": {
+                    mode: observation["status"]
+                    for mode, observation in validation_runs.items()
+                },
+                "request_count": assistant_validation_export["request_count"],
+                "trace_types": [item.get("type") for item in assistant_validation_export["trace"]],
+                "junits": validation_junits,
+            },
             "model": {
                 "base_url": model.url,
                 "request_count": len(
@@ -320,7 +443,13 @@ def main() -> None:
             },
             "api_key_visible_in_page": api_key_visible,
             "screenshots": screenshots,
-            "downloads": [red_junit, green_junit, test_file, fixture_file],
+            "downloads": [
+                red_junit,
+                green_junit,
+                test_file,
+                fixture_file,
+                *validation_junits.values(),
+            ],
             "red": runs["red"],
             "green": runs["green"],
             "assistant": {
@@ -328,6 +457,14 @@ def main() -> None:
                 "request_count": assistant_export["request_count"],
                 "trace_tools": [item.get("tool") for item in trace if item.get("type") == "tool"],
             },
+            "assistant_validation": {
+                "status": assistant_validation_export["status"],
+                "request_count": assistant_validation_export["request_count"],
+                "trace_types": [item.get("type") for item in assistant_validation_export["trace"]],
+                "template": "validate_candidate red -> green -> finish",
+            },
+            "layout_audits": audits,
+            "accessibility": accessibility,
         }
         assert summary["api_key_visible_in_page"] is False
         assert summary["model"]["redirect_probe"]["target_requests"] == 0
@@ -337,21 +474,37 @@ def main() -> None:
         )
         record = f"""# Test Foundry UI evidence
 
-- version: 0.1.2
+- version: 0.1.3
 - head: {summary["head"]}
 - project: {project_id}
 - case: {case_id}
 - assistant task: {task_id}
+- validation task: {validation_task_id}
 - red run: {red_id} (`reproduced`)
 - green run: {green_id} (`passed`)
 - same test version: {runs["red"]["version_id"]} == {runs["green"]["version_id"]}
+- validation: {summary["validation"]["statuses"]} via {summary["validation"]["trace_types"]}
 - model requests: {summary["model"]["request_count"]} ({summary["model"]["by_schema"]})
 - redirect probe: target_requests={summary["model"]["redirect_probe"]["target_requests"]}, authorization_received=false
 - API key visible in page: false
+- browser: chromium only; 360 Chromium screenshots 25–27
+- layout audits: {len(audits)} widths; no horizontal overflow
+- keyboard: first tab `{accessibility["first_tab"]["text"]}` -> `{accessibility["skip_target"]}`
 - screenshots: {len(screenshots)} (1280/768/390/360)
 """
         (ARTIFACTS / "case-record.md").write_text(record, encoding="utf-8")
-        print(json.dumps({"project_id": project_id, "case_id": case_id, "red": red_id, "green": green_id}, ensure_ascii=False))
+        print(
+            json.dumps(
+                {
+                    "project_id": project_id,
+                    "case_id": case_id,
+                    "red": red_id,
+                    "green": green_id,
+                    "validation": validation_task_id,
+                },
+                ensure_ascii=False,
+            )
+        )
         client.close()
     finally:
         process.terminate()

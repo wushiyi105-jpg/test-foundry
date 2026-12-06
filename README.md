@@ -53,14 +53,19 @@ pass. A skipped, missing, duplicated or non-target result is `unverified`, never
 
 ## Verification boundary
 
-The runner copies the selected immutable snapshot into a temporary directory, writes the selected
-test and fixture, and runs only the confirmed targets:
-`python -m pytest tests/test_regression.py::<target> -q -s --maxfail=5 -p no:cacheprovider
---junitxml=...`. A 30-second timeout terminates the process tree (`taskkill /T` on Windows,
-`killpg` on POSIX). stdout and stderr are drained while the process runs and each stream is capped
-at 200 KB; excess is discarded, not buffered. A JUnit file over the cap is marked truncated and the
-run is `unverified`. It does not accept model-supplied shell commands. A normal subprocess is
-**not a security sandbox** and does not isolate the network; run only trusted code.
+The runner copies the selected immutable snapshot into a temporary directory, keeps the project's own
+`tests/` files and fixtures intact, writes the selected test into a fresh
+`tests/__tf_generated_<run>/test_regression.py` namespace, and runs only the confirmed targets:
+`python -m pytest tests/__tf_generated_<run>/test_regression.py::<target> -q -s --maxfail=5 -p no:cacheprovider
+--junitxml=...`. Parent `tests/conftest.py` fixtures remain available; generated files never overwrite
+`tests/test_regression.py` or an existing fixture. Source imports accept file symlinks only when the
+resolved target stays inside the selected directory; directory links and out-of-root file links are
+rejected before any snapshot is stored. A 30-second timeout terminates the process tree
+(`taskkill /T` on Windows, `killpg` on POSIX). stdout and stderr are drained while the process runs
+and each stream is capped at 200 KB; excess is discarded, not buffered. A JUnit file over the cap is
+marked truncated and the run is `unverified`. It does not accept model-supplied shell commands. A
+normal subprocess is **not a security sandbox** and does not isolate the network; run only trusted
+code.
 
 On startup, leftover `queued`/`running` runs and assistant tasks are marked `interrupted` with an
 explicit note and can be re-run. Saving a new test configuration prevents an older confirmed page

@@ -37,12 +37,14 @@ The service checks `expected_version` and raises `VersionConflict` instead of ov
 
 A run start must match the page confirmation: project, test version, test digest, source revision digest, mode, target ids and the current version. A stale page or a version that is no longer current is rejected before a process starts. The same `run_key` with different project/version/snapshot/mode/targets is a `RunKeyConflict`, not a cached result.
 
+Source import checks every file, not just the top directory. File symlinks are read only when `resolve(strict=True)` stays inside the selected directory; file and directory links outside it are rejected before the snapshot is stored. POSIX uses directory descriptors plus `O_NOFOLLOW`; Windows performs resolved-path and inode checks and is documented as best effort rather than an atomic sandbox.
+
 ## Runs and evidence
 
-`PytestRunner` copies the selected immutable snapshot to a temporary directory, writes the selected test version as `tests/test_regression.py` and optional fixture as `conftest.py`, then executes:
+`PytestRunner` copies the selected immutable snapshot to a temporary directory, keeps existing `tests/` files and fixtures, writes the selected test version into a fresh `tests/__tf_generated_<run>/test_regression.py`, and writes an optional generated fixture as `tests/__tf_generated_<run>/conftest.py`. The parent `tests/conftest.py` remains discoverable, so project fixtures can be used without overwriting them. It then executes:
 
 ```
-python -m pytest tests/test_regression.py::<target> -q -s --maxfail=5 -p no:cacheprovider --junitxml=...
+python -m pytest tests/__tf_generated_<run>/test_regression.py::<target> -q -s --maxfail=5 -p no:cacheprovider --junitxml=...
 ```
 
 No shell is used and the command is not model-controlled. Only the confirmed target node ids are selected; if none are persisted the runner derives them from the test source. stdout and stderr are drained by reader threads while the process runs, and each stream keeps at most 200 KB in memory; the rest is discarded and marked truncated. JUnit is read with a hard 200 KB limit. A timeout or interrupt terminates the process tree (`taskkill /F /T` on Windows, `killpg(SIGKILL)` on POSIX) and is reported as timed out, not as a test failure. JUnit is parsed into per-test outcomes.

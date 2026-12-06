@@ -36,6 +36,13 @@
         </select>
         <span class="hint">选中已有测试时，应用候选会生成新版本；版本冲突会拒绝覆盖。</span>
       </div>
+      <div class="field" style="margin-bottom:14px;">
+        <label style="display:flex;gap:9px;align-items:flex-start;text-transform:none;letter-spacing:0;">
+          <input type="checkbox" name="validation_authorized" value="true" style="width:auto;margin-top:4px;">
+          <span>允许助手运行受控验证（最多 2 次）</span>
+        </label>
+        <span class="hint">只在目标测试已应用后可用：助手可选择红或绿快照，但不能传 shell、URL 或任意源码；每次运行都会留下 run 记录。</span>
+      </div>
       <div class="note small">发送范围只包括：项目摘要/契约、所选行为、缺陷快照文件清单、所选源码行段，以及目标测试的版本号。不会发送 API Key，也不会发送未选文件正文。</div>
       <button type="submit" class="signal" style="width:100%;margin-top:14px;" data-pending="准备范围…">查看发送范围</button>
       {% else %}
@@ -69,6 +76,10 @@
           <strong>{{ preview_data.project }} / {{ preview_data.behavior }}</strong>
           <p class="small" style="margin:5px 0;">快照：{{ preview_data.revision }} · {{ preview_data.files|length }} 个文件</p>
           <div class="mono-small">文件清单：{{ preview_data.files|join(', ') }}</div>
+          <div class="note small" style="margin-top:10px;">
+            <strong>受控验证：</strong>{{ '已授权，最多 2 次红/绿运行' if preview_data.validation_authorized else '未授权，助手只能读取' }}
+            <br>{{ preview_data.validation_scope }}
+          </div>
           <p class="small" style="margin:12px 0 0;">{{ preview_data.scope_note }}</p>
         </div>
         <div style="margin-top:16px;">

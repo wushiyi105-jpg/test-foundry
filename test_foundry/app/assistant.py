@@ -21,7 +21,13 @@ from test_foundry.domain.records import AIConfig, AssistantTask, TestCase, TestV
 from test_foundry.ports.services import ModelClient
 from test_foundry.ports.store import Store
 
-ALLOWED_TOOLS = {"read_behavior", "search_existing_tests", "read_source_span", "read_contract"}
+ALLOWED_TOOLS = {
+    "read_behavior",
+    "search_existing_tests",
+    "read_source_span",
+    "read_contract",
+    "validate_candidate",
+}
 
 
 class AssistantCancelled(ValidationError):
@@ -54,11 +60,13 @@ class AssistantService:
         settings: Settings,
         model_factory: Callable[[AIConfig | None], ModelClient],
         config_generation: Callable[[], str] | None = None,
+        validation_service: Any = None,
     ) -> None:
         self.store = store
         self.settings = settings
         self.model_factory = model_factory
         self._legacy_config_generation = config_generation
+        self.validation_service = validation_service
         self.planner_prompt = _prompt("planner_v1.md")
         self.generator_prompt = _prompt("generator_v1.md")
 
@@ -74,6 +82,7 @@ class AssistantService:
         behavior_id: str,
         revision_id: str,
         target_case_id: str | None = None,
+        validation_authorized: bool = False,
     ) -> AssistantTask:
         project = self.store.get_project(project_id)
         behavior = self.store.get_behavior(behavior_id)
@@ -117,9 +126,21 @@ class AssistantService:
                     "id": target_case.id,
                     "name": target_case.name,
                     "base_version": target_case.current_version,
+                    "version_id": (
+                        self.store.list_versions(target_case.id)[0].id
+                        if self.store.list_versions(target_case.id)
+                        else None
+                    ),
                 }
             ),
             "scope_note": "仅发送所选项目、所选行为、缺陷快照文件清单及引用行段；不发送 Key 或未选文件正文。",
+            "validation_authorized": bool(validation_authorized),
+            "validation_scope": (
+                "允许助手在本次规划中调用 validate_candidate，对已存在且已应用的目标测试执行红/绿验证；"
+                "最多 2 次，只能选择红或绿快照，不能传入 shell、命令、URL 或任意源码。"
+                if validation_authorized
+                else "未授权受控验证；助手只能读行为、契约、源码和已有测试。"
+            ),
         }
         task = AssistantTask(
             id=str(uuid.uuid4()),
@@ -179,11 +200,20 @@ class AssistantService:
                 arguments = plan.get("arguments", {})
                 if tool not in ALLOWED_TOOLS or not isinstance(arguments, dict):
                     raise ValidationError("模型请求了未登记的工具或参数")
-                observation = self._run_tool(tool, arguments, context)
+                observation = self._run_tool(
+                    tool, arguments, context, task_id=task.id, trace=trace
+                )
+                entry_type = (
+                    "validation"
+                    if tool == "validate_candidate"
+                    and isinstance(observation, dict)
+                    and observation.get("executed") is True
+                    else "tool"
+                )
                 trace.append(
                     {
                         "step": step,
-                        "type": "tool",
+                        "type": entry_type,
                         "tool": tool,
                         "arguments": arguments,
                         "rationale": str(plan.get("reason", ""))[:500],
@@ -367,6 +397,8 @@ class AssistantService:
             "files": [item["path"] for item in context["revision"]["files"]],
             "source_excerpt": context["source_excerpt"],
             "scope_note": context["scope_note"],
+            "validation_authorized": bool(context.get("validation_authorized", False)),
+            "validation_scope": context.get("validation_scope", "未授权受控验证。"),
         }
 
     def _selected_source(self, path: str, files: tuple[Any, ...]) -> str:
@@ -381,7 +413,15 @@ class AssistantService:
         last = min(len(lines), max(first, end))
         return "\n".join(f"{number:>4} | {lines[number - 1]}" for number in range(first, last + 1))
 
-    def _run_tool(self, tool: str, arguments: dict[str, Any], context: dict[str, Any]) -> Any:
+    def _run_tool(
+        self,
+        tool: str,
+        arguments: dict[str, Any],
+        context: dict[str, Any],
+        *,
+        task_id: str,
+        trace: list[dict[str, Any]],
+    ) -> Any:
         if tool == "read_behavior":
             return context["behavior"]
         if tool == "read_contract":
@@ -424,7 +464,123 @@ class AssistantService:
                         ),
                     }
             raise ValidationError("模型请求读取未授权文件")
+        if tool == "validate_candidate":
+            return self._run_validation(arguments, context, task_id=task_id, trace=trace)
         raise ValidationError("未登记的工具")
+
+    def _run_validation(
+        self,
+        arguments: dict[str, Any],
+        context: dict[str, Any],
+        *,
+        task_id: str,
+        trace: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Run one user-authorized, bounded validation of a stored test version.
+
+        The model can select only a case, its current version and red/green. It
+        cannot pass a command, URL, source text or shell. The normal service
+        applies the existing target binding, snapshot binding and idempotent
+        run key; the result is returned as a trace observation.
+        """
+        if not context.get("validation_authorized"):
+            return {
+                "executed": False,
+                "allowed": False,
+                "status": "denied",
+                "reason": "用户未授权受控验证；未运行任何 pytest。",
+            }
+        target = context.get("target_case")
+        if not isinstance(target, dict) or not target.get("id") or not target.get("version_id"):
+            return {
+                "executed": False,
+                "allowed": False,
+                "status": "unavailable",
+                "reason": "没有已应用的目标测试版本；受控验证只针对任务准备时选中的当前版本。",
+            }
+        if self.validation_service is None:
+            return {
+                "executed": False,
+                "allowed": False,
+                "status": "unavailable",
+                "reason": "当前运行未注入验证服务；未运行任何 pytest。",
+            }
+        used = sum(1 for item in trace if item.get("type") == "validation")
+        if used >= self.settings.max_validation_runs:
+            return {
+                "executed": False,
+                "allowed": False,
+                "status": "budget",
+                "reason": f"本次任务最多运行 {self.settings.max_validation_runs} 次受控验证，预算已用尽。",
+            }
+        case_id = str(arguments.get("case_id", "")).strip()
+        version_id = str(arguments.get("version_id", "")).strip()
+        mode = str(arguments.get("mode", "")).strip()
+        if mode not in {"red", "green"}:
+            raise ValidationError("validate_candidate.mode 只能是 red 或 green")
+        case = self.store.get_case(case_id)
+        version = self.store.get_version(version_id)
+        project = self.store.get_project(str(context["project"]["id"]))
+        if case is None or version is None or project is None:
+            raise ValidationError("受控验证的项目、测试或版本不存在")
+        if case.id != str(target["id"]) or version.id != str(target["version_id"]):
+            return {
+                "executed": False,
+                "allowed": False,
+                "status": "rejected",
+                "reason": "受控验证只能使用任务准备时选中并通过用户确认的目标测试版本。",
+            }
+        if case.project_id != project.id or version.case_id != case.id:
+            raise ValidationError("受控验证的测试版本不属于当前项目")
+        expected_revision = (
+            project.defect_revision_id if mode == "red" else project.fixed_revision_id
+        )
+        try:
+            run, _created = self.validation_service.start_run(
+                project_id=project.id,
+                case_id=case.id,
+                version_id=version.id,
+                revision_id=expected_revision,
+                mode=mode,
+                run_key=f"assistant:{task_id}:{case.id}:{version.id}:{mode}",
+                expected_case_version=case.current_version,
+                expected_test_sha256=version.test_sha256,
+            )
+        except ValidationError as exc:
+            return {
+                "executed": False,
+                "allowed": True,
+                "status": "rejected",
+                "reason": str(exc)[:1000],
+            }
+        except Exception as exc:  # pragma: no cover - defensive execution boundary
+            return {
+                "executed": False,
+                "allowed": True,
+                "status": "error",
+                "reason": f"{type(exc).__name__}: {str(exc)[:800]}",
+            }
+        return {
+            "executed": True,
+            "allowed": True,
+            "run_id": run.id,
+            "mode": run.mode,
+            "status": run.status,
+            "summary": run.summary[:1200],
+            "exit_code": run.exit_code,
+            "duration_ms": run.duration_ms,
+            "target_nodeids": list(run.target_nodeids),
+            "timed_out": run.status == "error" and "超过" in run.summary,
+            "cases": [
+                {
+                    "nodeid": item.nodeid[:300],
+                    "status": item.status,
+                    "message": item.message[:800],
+                }
+                for item in run.cases[:20]
+            ],
+            "source": f"validation_run:{run.id}",
+        }
 
     def _validate_proposal(self, proposal: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         required = {"judgment", "explanation", "generated", "plan"}

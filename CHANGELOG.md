@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.3 — 2026-12-06
+
+- TF-O1: generated tests now live in a fresh `tests/__tf_generated_<run>/` namespace. Existing `tests/test_regression.py`, `tests/conftest.py` and project fixtures are preserved; parent fixtures remain discoverable. The runner never calls `tests_dir.mkdir()` on an existing directory.
+- TF-O2: every imported file is bounded to the selected directory; internal file links are accepted, out-of-root file links and directory links are rejected before persistence. POSIX uses dirfd + `O_NOFOLLOW`; Windows documents resolved-path/inode checks as best effort.
+- TF-O3: added user-authorized `validate_candidate` planning tool for a stored current target: red/green only, at most two runs, deterministic idempotent run keys, bounded observations written to the trace, denial without authorization. The synthetic HTTP/browser flow shows red `reproduced` -> green `passed` -> finish; unit tests cover denial and an `unexpected_pass` branch to `read_source_span`.
+- TF-O4: UI evidence is Chromium-only at 1280/768/390/360, including new 360 workspace/settings/run screenshots; the run audits horizontal overflow and keyboard focus/skip-link behavior.
+- Version and evidence labels move to `0.1.3`; `v0.1.0`, `v0.1.1` and `v0.1.2` tags/Releases stay at their original commits.
+
 ## Unreleased
 
 - TF-R3b: the JUnit subprocess plugin now charges node ids, messages, exception text and collection errors against one run-wide byte budget. Once the budget is exhausted it retains no further reports and writes a truncation marker, so the service reports `unverified` instead of a credible pass. The plugin no longer stringifies arbitrary `longrepr` objects; pytest's own internal report construction remains outside this boundary and is not claimed to be a full memory sandbox.
