@@ -70,6 +70,40 @@ jobs:
           /tmp/tf-wheel-venv/bin/test-foundry --help
           /tmp/tf-wheel-venv/bin/python -m test_foundry --help
           /tmp/tf-wheel-venv/bin/python /tmp/tf-wheel-runtime/wheel_check.py
+      - name: Record wheel bytes and metadata
+        run: |
+          mkdir -p /tmp/tf-wheel-runtime/wheel
+          cp dist/*.whl /tmp/tf-wheel-runtime/wheel/
+          python - <<'PY'
+          import hashlib
+          import json
+          import pathlib
+          from email.parser import Parser
+          from zipfile import ZipFile
+
+          wheel = next(pathlib.Path("dist").glob("*.whl"))
+          raw = wheel.read_bytes()
+          with ZipFile(wheel) as archive:
+              metadata_name = next(
+                  name for name in archive.namelist() if name.endswith(".dist-info/METADATA")
+              )
+              metadata_raw = archive.read(metadata_name)
+          message = Parser().parsestr(metadata_raw.decode("utf-8"))
+          payload = {
+              "filename": wheel.name,
+              "size": len(raw),
+              "sha256": hashlib.sha256(raw).hexdigest(),
+              "metadata_path": metadata_name,
+              "metadata_sha256": hashlib.sha256(metadata_raw).hexdigest(),
+              "name": message["Name"],
+              "version": message["Version"],
+              "requires_dist": message.get_all("Requires-Dist", []),
+          }
+          pathlib.Path("/tmp/tf-wheel-runtime/evidence/wheel-metadata.json").write_text(
+              json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+          )
+          print(json.dumps(payload, ensure_ascii=False, indent=2))
+          PY
       - name: Clean wheel runtime real red/green
         working-directory: /tmp
         env:
@@ -81,7 +115,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: wheel-runtime
-          path: /tmp/tf-wheel-runtime/evidence
+          path: |
+            /tmp/tf-wheel-runtime/evidence
+            /tmp/tf-wheel-runtime/wheel
           if-no-files-found: warn
 
   ui-evidence:
