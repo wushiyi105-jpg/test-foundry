@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.7 — 2026-12-09
+
+- TF-P1: pytest is now a declared runtime dependency (`pytest>=8.2,<9`) instead of a dev-only extra. A wheel-only install can therefore start the product's controlled runner and complete the red/green path without installing the dev extra.
+- The wheel CI job now installs in a fresh environment outside the checkout with only the wheel and its declared runtime dependencies, clears `PYTHONPATH`, and runs the real service/runner against the same test on defect and fixed snapshots. It records interpreter, site-packages, pytest version, installed package digest, both exit codes, JUnit XML and a result JSON.
+- The existing entry-point, packaged-template and prompt checks remain; the clean runtime red/green check is additional evidence, not a substitute for those checks.
+
 ## 0.1.6 — 2026-12-06
 
 - TF-O5: the confirmation plan and assistant scope now state the real boundary: the platform creates a fresh temporary workspace, copies the selected snapshot and writes the selected test/fixture there; the pytest child is resource-limited but is not a filesystem or network sandbox. Tests or code under test may still write outside the temporary directory or access the network; only trusted code should be run.

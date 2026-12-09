@@ -908,7 +908,7 @@ wheels = [
 
 [[package]]
 name = "test-foundry"
-version = "0.1.6"
+version = "0.1.7"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },
@@ -918,6 +918,7 @@ dependencies = [
     { name = "httpx" },
     { name = "jinja2" },
     { name = "pydantic" },
+    { name = "pytest" },
     { name = "python-multipart", version = "0.0.32", source = { registry = "https://mirrors.aliyun.com/pypi/simple/" }, marker = "python_full_version < '3.11'" },
     { name = "python-multipart", version = "0.0.34", source = { registry = "https://mirrors.aliyun.com/pypi/simple/" }, marker = "python_full_version >= '3.11'" },
     { name = "sqlalchemy", version = "2.0.58", source = { registry = "https://mirrors.aliyun.com/pypi/simple/" }, marker = "python_full_version < '3.11'" },
@@ -932,7 +933,6 @@ dependencies = [
 dev = [
     { name = "mypy" },
     { name = "playwright" },
-    { name = "pytest" },
     { name = "ruff" },
 ]
 
@@ -946,7 +946,7 @@ requires-dist = [
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.10,<2" },
     { name = "playwright", marker = "extra == 'dev'", specifier = ">=1.47,<2" },
     { name = "pydantic", specifier = ">=2.8,<3" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.2,<9" },
+    { name = "pytest", specifier = ">=8.2,<9" },
     { name = "python-multipart", specifier = ">=0.0.9,<1" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6,<1" },
     { name = "sqlalchemy", specifier = ">=2.0.30,<3" },

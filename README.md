@@ -28,6 +28,9 @@ uv sync --locked --extra dev
 uv run test-foundry serve --host 127.0.0.1 --port 8000
 ```
 
+For a wheel-only install, pytest is a declared runtime dependency; the clean-install command and
+the external red/green acceptance are documented in `docs/INSTALL.md`.
+
 The default import root is `./data`; the demo lives at `demo_project/buggy` and
 `demo_project/fixed`. Runtime state goes to `data/runtime`, which is not committed.
 

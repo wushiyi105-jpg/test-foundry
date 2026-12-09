@@ -442,7 +442,7 @@ def main() -> None:
 
         summary = {
             "format": "test-foundry.ui-evidence.v1",
-            "version": "0.1.6",
+            "version": "0.1.7",
             "head": os.environ.get("GITHUB_SHA", "local"),
             "browser_engines": ["chromium"],
             "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -514,7 +514,7 @@ def main() -> None:
         )
         record = f"""# Test Foundry UI evidence
 
-- version: 0.1.6
+- version: 0.1.7
 - head: {summary["head"]}
 - project: {project_id}
 - case: {case_id}

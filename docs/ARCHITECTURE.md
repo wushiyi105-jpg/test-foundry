@@ -78,7 +78,7 @@ The model client only supports an HTTP(S) OpenAI-compatible Chat Completions end
 
 ## Dependencies and migrations
 
-FastAPI, Jinja2, SQLAlchemy, Alembic, Typer, httpx and cryptography, managed by `uv` with a lockfile. Python 3.10–3.12. The initial migration `22b925bd9b67_initial_schema.py` creates the schema; `9a1f4c2d7b30_adversarial_guards.py` adds `validation_runs.targets_json` and `assistant_tasks.config_generation`. Migration tests cover empty upgrade/downgrade in CI. The wheel job installs outside the source tree and checks that templates and prompts are packaged.
+FastAPI, Jinja2, SQLAlchemy, Alembic, Typer, httpx, cryptography and pytest, managed by `uv` with a lockfile. Python 3.10–3.12. pytest is a runtime dependency because the product's controlled runner invokes `python -m pytest`. The initial migration `22b925bd9b67_initial_schema.py` creates the schema; `9a1f4c2d7b30_adversarial_guards.py` adds `validation_runs.targets_json` and `assistant_tasks.config_generation`. Migration tests cover empty upgrade/downgrade in CI. The wheel job installs outside the source tree, checks that templates and prompts are packaged, and then runs the real service/runner red/green path in a clean environment with only the wheel's declared runtime dependencies.
 
 ## Known limits
 

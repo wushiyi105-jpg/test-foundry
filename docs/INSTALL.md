@@ -9,11 +9,25 @@
 
 ## Install
 
+For a wheel-only install, the platform's runtime dependencies include pytest, so the controlled
+red/green runner works without the dev extra:
+
 ```bash
-uv sync --locked --extra dev
-uv run alembic upgrade head
-uv run test-foundry serve --host 127.0.0.1 --port 8000
+uv build --wheel
+uv venv .venv
+uv pip install --python .venv/bin/python dist/*.whl
+.venv/bin/alembic upgrade head
+.venv/bin/test-foundry serve --host 127.0.0.1 --port 8000
 ```
+
+On Windows, use `.venv\Scripts\python.exe`, `.venv\Scripts\alembic.exe` and
+`.venv\Scripts\test-foundry.exe`. An install from the source checkout for development can instead
+use `uv sync --locked --extra dev`; the dev extra is not required for product execution.
+
+The CI wheel job installs in a fresh environment outside the checkout with only the wheel and its
+declared runtime dependencies, clears `PYTHONPATH`, and runs the real service/runner red/green path.
+Its `wheel-runtime` artifact contains JUnit XML and a result JSON with both exit codes, interpreter,
+site-packages path, pytest version and installed package digest.
 
 Open `http://127.0.0.1:8000`. The default database is `data/runtime/test-foundry.db`; the default import root is `data`.
 
@@ -73,7 +87,7 @@ The Fernet key is generated under the runtime directory on first use. Do not com
 
 ## Supported inputs and exports
 
-Inputs are text source trees; binary files are skipped, maximum 100 files per snapshot and 200 KB per file. File symlinks are accepted only when their resolved target stays inside the selected directory; directory links and out-of-root links are rejected. Pytest is the only test framework in 0.1.6. A run selects only the confirmed test function in a fresh `tests/__tf_generated_<run>/test_regression.py` namespace, so an existing `tests/` tree and its `conftest.py` fixture remain intact; output is bounded while it streams rather than clipped after completion.
+Inputs are text source trees; binary files are skipped, maximum 100 files per snapshot and 200 KB per file. File symlinks are accepted only when their resolved target stays inside the selected directory; directory links and out-of-root links are rejected. Pytest is the only test framework in 0.1.7 and is a runtime dependency of the platform, so a wheel-only install can execute the controlled red/green runner without the dev extra. A run selects only the confirmed test function in a fresh `tests/__tf_generated_<run>/test_regression.py` namespace, so an existing `tests/` tree and its `conftest.py` fixture remain intact; output is bounded while it streams rather than clipped after completion.
 
 Exports:
 

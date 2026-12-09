@@ -51,16 +51,38 @@ jobs:
           enable-cache: true
       - run: uv sync --locked --extra dev
       - run: uv build --wheel --out-dir dist
+      - name: Prepare clean runtime outside source
+        run: |
+          rm -rf /tmp/tf-wheel-venv /tmp/tf-wheel-runtime
+          mkdir -p /tmp/tf-wheel-runtime/evidence
+          cp scripts/wheel_check.py /tmp/tf-wheel-runtime/wheel_check.py
+          cp scripts/wheel_runtime_check.py /tmp/tf-wheel-runtime/run_wheel_runtime.py
       - name: Install wheel outside source
         run: |
-          uv venv .wheel-venv
-          uv pip install --python .wheel-venv/bin/python dist/*.whl
+          uv venv --python 3.12 /tmp/tf-wheel-venv
+          uv pip install --python /tmp/tf-wheel-venv/bin/python dist/*.whl
+          uv pip show --python /tmp/tf-wheel-venv/bin/python pytest
       - name: Entry point and packaged resources
         working-directory: /tmp
+        env:
+          PYTHONPATH: ""
         run: |
-          /home/runner/work/test-foundry/test-foundry/.wheel-venv/bin/test-foundry --help
-          /home/runner/work/test-foundry/test-foundry/.wheel-venv/bin/python -m test_foundry --help
-          /home/runner/work/test-foundry/test-foundry/.wheel-venv/bin/python /home/runner/work/test-foundry/test-foundry/scripts/wheel_check.py
+          /tmp/tf-wheel-venv/bin/test-foundry --help
+          /tmp/tf-wheel-venv/bin/python -m test_foundry --help
+          /tmp/tf-wheel-venv/bin/python /tmp/tf-wheel-runtime/wheel_check.py
+      - name: Clean wheel runtime real red/green
+        working-directory: /tmp
+        env:
+          PYTHONPATH: ""
+        run: |
+          /tmp/tf-wheel-venv/bin/python /tmp/tf-wheel-runtime/run_wheel_runtime.py --output-dir /tmp/tf-wheel-runtime/evidence
+      - name: Upload clean wheel runtime evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wheel-runtime
+          path: /tmp/tf-wheel-runtime/evidence
+          if-no-files-found: warn
 
   ui-evidence:
     runs-on: ubuntu-latest
@@ -88,9 +110,9 @@ jobs:
           from pathlib import Path
           from zipfile import ZipFile, ZIP_DEFLATED
           root = Path(".")
-          with ZipFile("test-foundry-0.1.6-ui-evidence.zip", "w", ZIP_DEFLATED) as archive:
+          with ZipFile("test-foundry-0.1.7-ui-evidence.zip", "w", ZIP_DEFLATED) as archive:
               for path in sorted(root.rglob("*")):
-                  if path.is_file() and path.name != "test-foundry-0.1.6-ui-evidence.zip":
+                  if path.is_file() and path.name != "test-foundry-0.1.7-ui-evidence.zip":
                       archive.write(path, path.as_posix())
           PY
       - uses: actions/upload-artifact@v4
